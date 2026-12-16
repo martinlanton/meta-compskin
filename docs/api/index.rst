@@ -50,6 +50,9 @@ Supporting modules
    :maxdepth: 1
 
    cli
+   skin_measures
+   shear_free
+   mesh_graph
    constants
    alpha_estimation
    utils

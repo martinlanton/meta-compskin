@@ -9,11 +9,11 @@ Handles loading model data, running optimization, and saving results.
 # This source code is licensed under the license found in the LICENSE file in
 # the root directory of this source tree.
 
+import math
 import time
 import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
-from itertools import combinations
 from numbers import Real
 from pathlib import Path
 from typing import Any
@@ -24,6 +24,7 @@ import torch
 from scipy.sparse.csgraph import dijkstra
 from scipy.spatial.distance import cdist
 
+from metacompskin.mesh_graph import face_vertex_pairs, vertex_neighbours
 from metacompskin.model_data import BlendshapeModelData
 from metacompskin.utils import add_homogeneous_coordinate, npf
 
@@ -62,15 +63,19 @@ _STRANDED_ROOT_SHARE = (
     0.999  # moving skin with this share on the root counts as stranded
 )
 _PAPER_CHANNELS = 6  # rotation and translation, the paper's transforms
+_WEIGHT_SUM_FLOOR = 1e-12  # a vertex with no weight yet counts as all zeros
 _TRANSFORM_CHANNELS = (6, 9, 12)  # + a scale along each axis; + the symmetric shears
 _TRANSLATION_UNITS = ("model", "head")
+#: The name ``jointNames`` gives a synthetic root (``root_joint="new"``): no rig
+#: joint has one, and a built rig keeps it as the root influence's joint name.
+SYNTHETIC_ROOT_NAME = "compskin_root_influence"
 
 
-def _build_adjacency_matrix(faces: np.ndarray, n_verts: int) -> sp.sparse.csr_matrix:
-    """Build a binary vertex adjacency matrix from polygon faces.
+def _vertex_adjacency(faces: np.ndarray, n_verts: int) -> sp.sparse.csr_matrix:
+    """Builds the binary vertex adjacency matrix of a polygon mesh.
 
-    Connects every pair of vertices that share a face (all combinations within
-    each face), matching libigl's adjacency_matrix behaviour for quad meshes.
+    The neighbourhood is :func:`metacompskin.mesh_graph.vertex_neighbours`,
+    the one the skin measures use.
 
     Args:
         faces: Face index array, shape (n_faces, verts_per_face).
@@ -79,29 +84,11 @@ def _build_adjacency_matrix(faces: np.ndarray, n_verts: int) -> sp.sparse.csr_ma
     Returns:
         Symmetric binary CSR adjacency matrix, shape (n_verts, n_verts).
     """
-    i_verts, j_verts = _face_vertex_pairs(faces)
-    rows = np.concatenate([i_verts, j_verts])
-    cols = np.concatenate([j_verts, i_verts])
-    adj = sp.sparse.csr_matrix(
-        (np.ones(len(rows), dtype=np.float64), (rows, cols)),
+    vertex, neighbour = vertex_neighbours(faces)
+    return sp.sparse.csr_matrix(
+        (np.ones(len(vertex), dtype=np.float64), (vertex, neighbour)),
         shape=(n_verts, n_verts),
     )
-    adj.data[:] = 1.0  # deduplicate: shared edges appear in two faces → clip to binary
-    return adj
-
-
-def _face_vertex_pairs(faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Lists every pair of vertices that share a face, with repeats.
-
-    Args:
-        faces: Face index array, shape (n_faces, verts_per_face).
-
-    Returns:
-        Two index arrays of equal length, one pair per entry.
-    """
-    verts_per_face = faces.shape[1]
-    pair_cols = np.array(list(combinations(range(verts_per_face), 2)))
-    return faces[:, pair_cols[:, 0]].ravel(), faces[:, pair_cols[:, 1]].ravel()
 
 
 def _edge_length_graph(
@@ -119,7 +106,7 @@ def _edge_length_graph(
     Returns:
         Upper-triangular CSR matrix, shape (N, N), one length per edge.
     """
-    i_verts, j_verts = _face_vertex_pairs(rest_faces)
+    i_verts, j_verts = face_vertex_pairs(rest_faces)
     edges = np.unique(np.sort(np.stack([i_verts, j_verts], axis=1), axis=1), axis=0)
     lengths = np.linalg.norm(rest_verts[edges[:, 0]] - rest_verts[edges[:, 1]], axis=1)
     n_verts = len(rest_verts)
@@ -673,6 +660,19 @@ def _resolve_rotation_penalty(requested: float) -> float:
     return float(requested)
 
 
+def _resolve_weight_smoothing(requested: float) -> float:
+    """Validates the weight_smoothing argument.
+
+    Raises:
+        ValueError: If it is negative, infinite or NaN.
+    """
+    if not (math.isfinite(requested) and requested >= 0):
+        raise ValueError(
+            f"weight_smoothing={requested} must be a finite, non-negative number"
+        )
+    return float(requested)
+
+
 def _resolve_translation_unit(requested: str) -> str:
     """Validates the translation_unit argument.
 
@@ -969,6 +969,8 @@ class CompressedSkinningSolver:
         transform_channels: int = _PAPER_CHANNELS,
         rotation_penalty: float = 0.0,
         translation_unit: str = "model",
+        weight_smoothing: float = 0.0,
+        joint_names: Sequence[str] | None = None,
     ):
         """Initializes the CompressedSkinningSolver.
 
@@ -1087,6 +1089,19 @@ class CompressedSkinningSolver:
                 (default): the model's unit. "head": the head's RMS radius
                 about its centre, so translations and rotations are on a
                 comparable scale whatever the scene unit.
+            weight_smoothing: Strength of a penalty on uneven weights: for each
+                joint, how far each vertex's weight lies from its neighbours'
+                mean, squared, summed over joints and averaged over vertices,
+                times the data's mean squared motion, times this. The shapes
+                move joints together, so neighbouring vertices can carry quite
+                different weights and still fit them; a joint moved on its own
+                then leaves the low ones behind. This keeps its patch moving
+                evenly. 0 (default) turns it off.
+            joint_names: With rest_joint_matrices, one name per matrix, such as
+                the rig's joint names the exporter writes. run() stores them in
+                the archive as ``jointNames``, one per bone, with a synthetic
+                root named ``SYNTHETIC_ROOT_NAME``, so the rig builder can name
+                its joints after them. None (default) stores no names.
 
         Raises:
             ValueError: If rest_joint_matrices is not shaped (P, 4, 4), or if
@@ -1104,7 +1119,9 @@ class CompressedSkinningSolver:
                 [0, 1); if smoothing is unknown; if still_vertices is invalid
                 or set without a root; if transform_channels is not 6, 9 or 12,
                 or above 6 with joint_parents; if rotation_penalty is negative;
-                if translation_unit is unknown.
+                if translation_unit is unknown; if weight_smoothing is
+                negative, infinite or NaN; if joint_names is given without
+                joint matrices or not one per matrix.
 
         Example:
             >>> from metacompskin.model_data import BlendshapeModelData
@@ -1180,6 +1197,7 @@ class CompressedSkinningSolver:
         self.joint_parents = self._resolve_joint_parents(
             joint_parents, n_geodesic_joints
         )
+        self.joint_names = self._resolve_joint_names(joint_names, n_geodesic_joints)
         if deltas_about_joints and self.joint_parents is None:
             raise ValueError("deltas_about_joints needs joint_parents")
         self.deltas_about_joints = deltas_about_joints
@@ -1195,6 +1213,7 @@ class CompressedSkinningSolver:
         self.init_weight = init_weight
         self.power = power
         self._set_fit_options(weight_init, distance_penalty, smoothing, still_vertices)
+        self.weight_smoothing = _resolve_weight_smoothing(weight_smoothing)
         self.distance_penalty_refit = bool(distance_penalty_refit)
         self.distance_penalty_guard = _resolve_distance_penalty_guard(
             distance_penalty_guard
@@ -1291,6 +1310,8 @@ class CompressedSkinningSolver:
                 Not used at runtime but included for completeness.
             shapeXform: Learned transformation matrices, shape (3S, 4P)
                 SPARSE matrix B, ~90% zeros, used at runtime (Equation 7)
+            jointNames: Name of each bone, shape (P,), only when joint_names
+                was given. A synthetic root is named SYNTHETIC_ROOT_NAME.
 
         Args:
             output_location: Path where compressed NPZ file will be saved.
@@ -1433,6 +1454,7 @@ class CompressedSkinningSolver:
             restXform=rest_xform,
             shapeXform=shapeXforms,
             **self._hierarchy_outputs(B_rt, TR),
+            **self._name_outputs(),
         )
 
     def _resolve_joint_parents(
@@ -1474,6 +1496,42 @@ class CompressedSkinningSolver:
         if self.number_of_bones > n_joints:  # synthetic root, no parent
             parents = np.append(parents, -1)
         return parents
+
+    def _resolve_joint_names(
+        self, joint_names: Sequence[str] | None, n_joints: int
+    ) -> list[str] | None:
+        """Validates joint_names and names the synthetic root, if any.
+
+        Args:
+            joint_names: The constructor argument.
+            n_joints: Number of joint matrices supplied.
+
+        Returns:
+            Name per bone, length P', or None without names.
+
+        Raises:
+            ValueError: See the constructor.
+        """
+        if joint_names is None:
+            return None
+        if self.rest_joint_matrices_3x4 is None:
+            raise ValueError(
+                "joint_names needs rest_joint_matrices: the names are the joints'"
+            )
+        names = [str(name) for name in joint_names]
+        if len(names) != n_joints:
+            raise ValueError(
+                f"joint_names needs one name per joint ({n_joints}), got {len(names)}"
+            )
+        if self.number_of_bones > n_joints:  # synthetic root, the last bone
+            names.append(SYNTHETIC_ROOT_NAME)
+        return names
+
+    def _name_outputs(self) -> dict[str, Any]:
+        """The ``jointNames`` archive key, one name per bone, when names were given."""
+        if self.joint_names is None:
+            return {}
+        return {"jointNames": np.array(self.joint_names)}
 
     def _prepare_joint_hierarchy(self) -> None:
         """Puts the joint pivots and the chain matrix on the device for run().
@@ -1587,6 +1645,7 @@ class CompressedSkinningSolver:
         self._motion_energy = 0.0
         self._fixed_error: tuple[torch.Tensor, int] | None = None
         self._smoothing_offset: torch.Tensor | None = None
+        self._weight_smoothing_offset: torch.Tensor | None = None
 
     def _refits(self) -> bool:
         """Whether run() refits without the distance penalty in the last phase."""
@@ -1644,25 +1703,19 @@ class CompressedSkinningSolver:
     def _rest_transforms_for_output(self) -> np.ndarray:
         """Returns the (P', 3, 4) rest transforms for the output.
 
-        Appends an identity row for a synthetic root, or uses the caller's
-        matrices, or creates identities without matrices.
+        Uses the caller's matrices, plus an identity row for a synthetic root,
+        or identities throughout without matrices. One row per bone, so it
+        matches the weights' columns whichever bone is the root.
 
         Returns:
             Array of shape (P', 3, 4) where P' may be one larger than P.
         """
-        if self.rest_joint_matrices_3x4 is not None:
-            matrices = self.rest_joint_matrices_3x4.copy()
-        else:
-            matrices = np.eye(3, 4)[np.newaxis, :, :].repeat(
-                self.number_of_bones - (1 if self.root_joint is not None else 0), axis=0
-            )
-
-        if self.root_joint is not None and self.root_joint == (
-            self.number_of_bones - 1
-        ):
-            identity_row = np.eye(3, 4)[np.newaxis, :, :]
-            matrices = np.vstack([matrices, identity_row])
-        return matrices.astype(np.float32)
+        identities = np.eye(3, 4)[np.newaxis, :, :].repeat(self.number_of_bones, axis=0)
+        if self.rest_joint_matrices_3x4 is None:
+            return identities.astype(np.float32)
+        matrices = self.rest_joint_matrices_3x4
+        synthetic_rows = identities[len(matrices) :]
+        return np.vstack([matrices, synthetic_rows]).astype(np.float32)
 
     def _build_candidate_mask(self) -> torch.Tensor | None:
         """Builds the (P', N) mask of joints allowed to weight each vertex.
@@ -1943,6 +1996,7 @@ class CompressedSkinningSolver:
                 self.L.index_select(1, pinned),
                 pinned_target.transpose(0, 1).contiguous(),
             )
+        self._weight_smoothing_offset = self._pinned_weight_offset(pinned)
         self.L = self.L.index_select(1, moving).coalesce()
         self.rest_pose = self.rest_pose[moving]
         if self.candidate_mask is not None:
@@ -2114,11 +2168,15 @@ class CompressedSkinningSolver:
                 Stored as sparse tensor for efficient computation.
                 Used in loss function: α · (L @ BX.T).pow(2).mean()
 
+        Raises:
+            ValueError: If a vertex belongs to no face: it has no neighbours
+                to be smoothed toward.
+
         Note:
             The Laplacian is computed on the CPU even when training on GPU,
-            then converted to sparse tensor on the target device. This is
-            efficient because the Laplacian is sparse (~6-8 non-zeros per row
-            for typical meshes) and only computed once at initialization.
+            then converted to sparse tensor on the target device. It stays
+            sparse throughout (~6-8 non-zeros per row for typical meshes) and
+            is only computed once at initialization.
 
         References:
             - Section 4: Mentions Laplacian regularization
@@ -2126,17 +2184,27 @@ class CompressedSkinningSolver:
             - Botsch & Sorkine 2008: Differential coordinates (Laplacian theory)
         """
         # Adjacency matrix: represents the connectivity of the mesh
-        adj = _build_adjacency_matrix(rest_faces, rest_faces.max() + 1)
+        adj = _vertex_adjacency(rest_faces, rest_faces.max() + 1)
         # Diagonal adjacency matrix: calculates the degree of each vertex
         adj_diag = np.asarray(adj.sum(axis=1)).squeeze().astype(float)
+        if (adj_diag == 0).any():
+            raise ValueError(
+                f"{int((adj_diag == 0).sum())} vertices belong to no face, so the "
+                "Laplacian has no neighbours to smooth them toward"
+            )
         # Rigidness Laplacian regularization.
         # ⎧-1        if k = i
         # ⎨1/|N(i)|, if k ∈ N(i)
         # ⎩0         otherwise.
         # Where N(i) denotes all the 1-ring neighbours of i
-        Lg = sp.sparse.diags(1 / adj_diag) @ (adj - sp.sparse.diags(adj_diag))
-        # Return the Laplacian regularization matrix as a sparse tensor
-        return torch.from_numpy((Lg).todense()).float().to(self.device).to_sparse()
+        Lg = (sp.sparse.diags(1 / adj_diag) @ (adj - sp.sparse.diags(adj_diag))).tocoo()
+        # Straight to a sparse tensor: a dense N x N matrix would not fit in
+        # memory on a full head.
+        indices = torch.from_numpy(np.vstack([Lg.row, Lg.col]).astype(np.int64))
+        values = torch.from_numpy(Lg.data.astype(np.float32))
+        with torch.sparse.check_sparse_tensor_invariants():  # cheap, done once
+            laplacian = torch.sparse_coo_tensor(indices, values, Lg.shape)
+        return laplacian.coalesce().to(self.device)
 
     def train(
         self,
@@ -2242,6 +2310,8 @@ class CompressedSkinningSolver:
             loss = self._data_term(weighed_error)
             if self.rotation_penalty:
                 loss += self._rotation_term(B_rt)
+            if self.weight_smoothing:
+                loss += self._weight_smoothness_term(W_n)
             if self.alpha is not None:
                 if self.L is None:
                     raise RuntimeError(
@@ -2603,6 +2673,54 @@ class CompressedSkinningSolver:
         """
         rest = np.asarray(self.model_data.rest_verts, dtype=np.float64)
         return float(np.sqrt(((rest - rest.mean(axis=0)) ** 2).sum(axis=1).mean()))
+
+    def _weight_smoothness_term(self, W: torch.Tensor) -> torch.Tensor:  # noqa: N803
+        r"""The weight smoothing: strength x mean squared motion x weight roughness.
+
+        The roughness is :math:`\sum_j \mathrm{mean}_v (L w_j)^2`, with L the
+        solver's own Laplacian, so :math:`(L w_j)(v)` is how far v's weight for
+        joint j lies from its neighbours' mean. Pinned vertices count with
+        their fixed weight, all on the root. Each vertex's weights are taken
+        as shares of their sum, so in the unnormalised warm-up the weights
+        cannot shrink (and the transforms grow) to make the penalty smaller.
+
+        Args:
+            W: Weights of the solved vertices, raw or normalised, shape (P', n).
+
+        Returns:
+            The penalty, a scalar tensor.
+        """
+        if self.L is None:
+            raise RuntimeError(
+                "Laplacian is not initialized; train must be called via run()."
+            )
+        shares = W / W.sum(dim=0, keepdim=True).clamp_min(_WEIGHT_SUM_FLOOR)
+        dips = self.L @ shares.transpose(0, 1)  # (N, P')
+        if self._weight_smoothing_offset is not None:
+            dips = dips + self._weight_smoothing_offset
+        roughness = dips.pow(2).sum(dim=1).mean()
+        return self.weight_smoothing * self._rotation_energy * roughness
+
+    def _pinned_weight_offset(self, pinned: torch.Tensor) -> torch.Tensor | None:
+        """What the pinned vertices add to every vertex's weight dips.
+
+        Their weights are fixed, all on the root, so their columns of the
+        Laplacian add a constant to the root's column.
+
+        Args:
+            pinned: Indices of the pinned vertices.
+
+        Returns:
+            The offset, shape (N, P'), or None without weight smoothing.
+        """
+        if not self.weight_smoothing or self.L is None or self.root_joint is None:
+            return None
+        root_dips = torch.sparse.sum(self.L.index_select(1, pinned), dim=1).to_dense()
+        offset = torch.zeros(
+            (self.L.shape[0], self.number_of_bones), device=self.device
+        )
+        offset[:, self.root_joint] = root_dips
+        return offset
 
     def _rotation_term(self, B_rt: torch.Tensor) -> torch.Tensor:  # noqa: N803
         """The rotation penalty: strength x mean squared motion x mean squared rotation.

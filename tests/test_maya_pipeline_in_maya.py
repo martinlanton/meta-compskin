@@ -111,6 +111,32 @@ def test_frames_are_labelled_with_the_blendshape_target_names(pipeline_report):
     assert outcome["current_shape"] == ["rest", *pipeline_report["shape_names"]]
 
 
+def test_the_export_keeps_each_joints_own_name_without_path_or_namespace(
+    pipeline_report,
+):
+    outcome = pipeline_report["with_joints"]
+
+    assert outcome["exported_joint_names"] == ["C_jaw", "C_chin", "L_lip", "R_lip"]
+
+
+def test_the_compressed_archive_carries_the_joint_names(pipeline_report):
+    outcome = pipeline_report["with_joints"]
+
+    assert outcome["archive_joint_names"] == [
+        "C_jaw",
+        "C_chin",
+        "L_lip",
+        "R_lip",
+        "compskin_root_influence",
+    ]
+
+
+def test_the_rig_built_beside_the_original_joints_numbers_its_own(pipeline_report):
+    outcome = pipeline_report["with_joints"]
+
+    assert outcome["rig_joints"] == [f"compskin_joint_{k:03d}" for k in range(5)]
+
+
 def test_source_blendshape_is_restored_after_the_build(pipeline_report):
     outcome = pipeline_report["pipeline"]
 

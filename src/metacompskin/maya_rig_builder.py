@@ -6,17 +6,19 @@ This module runs inside Maya (or ``mayapy``) and turns the NPZ file written by
 1. The selected mesh is duplicated (the original, and any blendShape node on
    it, is left untouched so the two can be compared side by side), or, with
    ``duplicate_mesh=False``, skinned in place provided it has no deformers.
-2. One joint per virtual bone is created under a single root. Joints go to
-   the ``restXform`` matrices when the compressor was given joint matrices,
-   and otherwise to the weight-averaged position of the vertices they
-   influence. Each joint sits under its own driver transform: a Maya joint's
-   matrix is scale, rotate, translate only, so it cannot hold the shear that
-   the compressed transforms carry (see the user guide, section 3.5). The
-   driver, a plain transform, can.
+2. One joint per virtual bone is created under a single root, named after
+   the joints the compressor was given when the archive stores their names,
+   numbered otherwise. Joints go to the ``restXform`` matrices when the
+   compressor was given joint matrices, and otherwise to the weight-averaged
+   position of the vertices they influence. Each joint sits under its own
+   driver transform: a Maya joint's matrix is scale, rotate, translate only,
+   so it cannot hold the shear that the compressed transforms carry (see the
+   user guide, section 3.5). The driver, a plain transform, can. Without
+   drivers the joints are keyed themselves, shear dropped.
 3. The duplicate is bound with a classic linear skin cluster and the
    compressor's weights are applied verbatim.
-4. Every driver is keyed so that frame 0 is the neutral pose and frame
-   ``k + 1`` shows blendshape ``k`` at full weight, with stepped tangents.
+4. Every driver (or joint) is keyed so that frame 0 is the neutral pose and
+   frame ``k + 1`` shows blendshape ``k`` at full weight, with stepped tangents.
 
 It only requires numpy inside Maya. The maths (centring offset, Equation 7
 mixing rule, bind-pose compensation) lives in torch-free functions that are
@@ -29,7 +31,7 @@ Example:
         from metacompskin.maya_rig_builder import build_skinned_rig
 
         rig = build_skinned_rig("D:/exports/head_compressed.npz")
-        print(rig.joints)  # ['compskin_joint_000', ...]
+        print(rig.joints)  # the exported joints' names, or ['compskin_joint_000', ...]
 
     Shape names come from the exporter's model file, if you want the current
     shape shown on the root's ``currentShape`` attribute::
@@ -40,6 +42,7 @@ Example:
         build_skinned_rig("D:/exports/head_compressed.npz", shape_names=names)
 """
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from numbers import Integral
@@ -49,7 +52,17 @@ from typing import Any, NamedTuple
 import numpy as np
 import numpy.typing as npt
 
+from metacompskin.shear_free import without_shear
+
 _REQUIRED_KEYS = ("rest", "quads", "weights", "restXform", "shapeXform")
+# What Maya accepts as a node's own name: no namespace, no DAG path.
+_MAYA_NODE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_DRIVER_SUFFIX = "_driver"
+# The builder's own nodes, after the ``name`` prefix; a joint cannot take these names.
+_OWN_NODE_SUFFIXES = ("_root", "_skinned", "_skinCluster")
+# The words build_skinned_rig's joint_names takes besides a list of names.
+_STORED_NAMES = "stored"
+_NUMBERED_NAMES = "numbered"
 
 # Relative tolerance (fraction of the mesh extent) when checking that the
 # scene mesh matches the compressed rest pose. Loose enough for float32
@@ -74,6 +87,8 @@ class CompressedSkin:
         weights: Skinning weights, shape (N, P). Rows sum to one.
         rest_xform: Joint rest transforms, shape (P, 3, 4).
         shape_xform: Per-shape joint deltas, shape (3S, 4P).
+        joint_names: Name of each bone, length P, when the compressor was given
+            the joints' names (the ``jointNames`` key); empty otherwise.
     """
 
     rest: npt.NDArray[np.floating]
@@ -81,6 +96,7 @@ class CompressedSkin:
     weights: npt.NDArray[np.floating]
     rest_xform: npt.NDArray[np.floating]
     shape_xform: npt.NDArray[np.floating]
+    joint_names: tuple[str, ...] = ()
 
     @classmethod
     def from_npz(cls, path: str | Path) -> "CompressedSkin":
@@ -106,12 +122,14 @@ class CompressedSkin:
                 f"{path} is missing required key(s) {missing}; "
                 f"expected {list(_REQUIRED_KEYS)}"
             )
+        names = archive["jointNames"] if "jointNames" in archive.files else []
         return cls(
             rest=archive["rest"],
             quads=archive["quads"],
             weights=archive["weights"],
             rest_xform=archive["restXform"],
             shape_xform=archive["shapeXform"],
+            joint_names=tuple(str(name) for name in names),
         )
 
     @property
@@ -334,6 +352,99 @@ def validate_shape_names(names: Sequence[str] | None, n_shapes: int) -> list[str
     return [str(name) for name in names]
 
 
+def resolve_joint_names(
+    joint_names: Sequence[str] | str, skin: CompressedSkin
+) -> list[str] | None:
+    """Turns the ``joint_names`` option of :func:`build_skinned_rig` into names.
+
+    Args:
+        joint_names: ``"stored"``: the names the archive carries, those of the
+            joints the compressor was given; ``"numbered"``: new numbered
+            names; or one name per bone, in the order of the weight columns.
+        skin: The compressed archive.
+
+    Returns:
+        One name per bone, or None to number the joints (``"numbered"``, or
+        ``"stored"`` with an archive that carries no names). The names are
+        checked when the rig is built (see :func:`joint_node_names`).
+
+    Raises:
+        ValueError: If ``joint_names`` is a word other than ``"stored"`` or
+            ``"numbered"``.
+    """
+    if isinstance(joint_names, str):
+        if joint_names == _STORED_NAMES:
+            return list(skin.joint_names) or None
+        if joint_names == _NUMBERED_NAMES:
+            return None
+        raise ValueError(
+            f"joint_names must be '{_STORED_NAMES}', '{_NUMBERED_NAMES}' or one "
+            f"name per bone; got {joint_names!r}."
+        )
+    return [str(name) for name in joint_names]
+
+
+def joint_node_names(
+    joint_names: Sequence[str] | None, n_bones: int, prefix: str
+) -> tuple[list[str], list[str]]:
+    """Names of the joints and of the driver transform above each, in bone order.
+
+    Without ``joint_names`` the joints are numbered after the prefix
+    (``<prefix>_joint_000``, ...). With them each joint takes its name as given
+    and its driver that name plus ``_driver``, so every rig built from the same
+    names has the same joints, whatever the prefix.
+
+    Args:
+        joint_names: One name per bone, in the order of the weight columns, or
+            None to number the joints.
+        n_bones: Number of bones P in the archive.
+        prefix: The ``name`` prefix of the builder's own nodes.
+
+    Returns:
+        Tuple of (joint names, driver names), both of length ``n_bones``.
+
+    Raises:
+        ValueError: If the count differs from ``n_bones``, a name is not a valid
+            Maya node name (no namespace or path), a name repeats, or a name is
+            one the builder gives a driver or one of its own nodes.
+    """
+    if joint_names is None:
+        joints = [f"{prefix}_joint_{index:03d}" for index in range(n_bones)]
+        return joints, [f"{joint}{_DRIVER_SUFFIX}" for joint in joints]
+    joints = [str(name) for name in joint_names]
+    if len(joints) != n_bones:
+        raise ValueError(
+            f"Got {len(joints)} joint names but the archive holds {n_bones} bones."
+        )
+    invalid = [name for name in joints if not _MAYA_NODE_NAME.fullmatch(name)]
+    if invalid:
+        raise ValueError(
+            f"Joint name {invalid[0]!r} is not a valid Maya node name: use letters, "
+            "digits and underscores, without a namespace or path."
+        )
+    drivers = [f"{joint}{_DRIVER_SUFFIX}" for joint in joints]
+    _ensure_distinct_node_names(joints, drivers, prefix)
+    return joints, drivers
+
+
+def _ensure_distinct_node_names(
+    joints: list[str], drivers: list[str], prefix: str
+) -> None:
+    """Raises if two nodes to create, or one and a builder node, share a name."""
+    seen = {
+        f"{prefix}{suffix}": "a node of the builder" for suffix in _OWN_NODE_SUFFIXES
+    }
+    for kind, names in (("joint", joints), ("driver", drivers)):
+        for node in names:
+            if node in seen:
+                raise ValueError(
+                    f"Joint names give two nodes the name {node!r}: a {kind} and "
+                    f"{seen[node]}. Pass joint_names='numbered' to number the "
+                    "joints instead."
+                )
+            seen[node] = f"a {kind}"
+
+
 def shape_frames(
     n_shapes: int, frame_step: int = 1, return_to_neutral: bool = False
 ) -> list[int]:
@@ -462,6 +573,16 @@ def _validate_frame_step(frame_step: int) -> None:
         raise ValueError(f"frame_step must be at least 1, got {frame_step}.")
 
 
+def _validate_keyed_nodes(shear: bool, driver_transforms: bool) -> None:
+    """Refuses to key shear on joints, which have no shear in their matrix."""
+    if shear and not driver_transforms:
+        raise ValueError(
+            "A Maya joint drops shear, so keying the joints themselves "
+            "(driver_transforms=False) needs shear=False: they then play the "
+            "nearest translate, rotate and scale of each matrix."
+        )
+
+
 def _tangent_types(interpolation: str) -> tuple[str, str]:
     """Maya's in and out tangent types for the keys of an interpolation."""
     if interpolation not in _INTERPOLATIONS:
@@ -479,9 +600,12 @@ class MayaSkinRig:
     Attributes:
         mesh: Transform of the skinned mesh (the duplicate, or the source
             mesh itself when ``duplicate_mesh`` was False).
-        root: Root joint that parents every driver.
+        root: Root joint that parents every driver, or every joint without
+            driver transforms.
         joints: Virtual joint names, in the order of the weight columns.
-        drivers: Animated transform above each joint, same order as ``joints``.
+        drivers: Keyed node of each joint, same order as ``joints``: the driver
+            transform above it, or the joint itself when built with
+            ``driver_transforms=False``.
         skin_cluster: The skinCluster node bound to ``mesh``.
         shape_names: Blendshape names, in the order they are keyed (see
             :func:`shape_frames`).
@@ -505,6 +629,9 @@ def build_skinned_rig(  # noqa: PLR0913
     frame_step: int = 1,
     interpolation: str = "step",
     return_to_neutral: bool = False,
+    shear: bool = True,
+    joint_names: Sequence[str] | str = _STORED_NAMES,
+    driver_transforms: bool = True,
 ) -> MayaSkinRig:
     """Builds joints, skin cluster and per-shape animation from a compressed file.
 
@@ -537,10 +664,30 @@ def build_skinned_rig(  # noqa: PLR0913
     root joint gets a keyed ``currentShape`` enum attribute naming the pose on
     each keyed frame.
 
-    The animation is keyed on a driver transform above each joint, not on the
-    joint itself, because a Maya joint drops the shear component of the
-    compressed transforms. The joints stay at the identity below their drivers
-    and are the skin cluster's influences.
+    By default the animation is keyed on a driver transform above each joint,
+    not on the joint itself, because a Maya joint drops the shear component of
+    the compressed transforms. The joints stay at the identity below their
+    drivers and are the skin cluster's influences. With
+    ``driver_transforms=False`` there are no drivers: each joint sits directly
+    under the root and is keyed itself, which needs ``shear=False``.
+
+    With ``shear=False`` each keyed frame's matrix is replaced by its nearest
+    translate, rotate and per-axis scale (:func:`metacompskin.shear_free.without_shear`)
+    and only those channels are keyed, so the scene plays what an animation
+    system without shear channels plays. :func:`metacompskin.skin_measures.shear_free_loss`
+    measures what that loses.
+
+    The joints take the names the archive carries: when the compressor was
+    given the joints of a rig, as from :class:`metacompskin.maya_exporter.MayaBlendshapeExporter`,
+    those are the rig's joint names, so every scene built from it has the same
+    joints, which scripts can find by name. A synthetic root is
+    ``compskin_root_influence``. An archive without names, or
+    ``joint_names="numbered"``, numbers the joints after ``name``
+    (``compskin_joint_000``, ...), and a list gives them names of your own (see
+    :func:`resolve_joint_names` and :func:`joint_node_names`). The call aborts
+    before creating anything if a node of the scene already has one of the
+    names, since Maya would rename the new joint: build beside the rig's own
+    joints with ``joint_names="numbered"``.
 
     Args:
         compressed_path: NPZ file written by :meth:`CompressedSkinningSolver.run`.
@@ -558,26 +705,45 @@ def build_skinned_rig(  # noqa: PLR0913
             ``"auto"`` or ``"flat"``.
         return_to_neutral: Key the neutral pose after every shape, so the
             animation goes neutral, shape, neutral, next shape (default False).
+        shear: Key the exact matrices, shear included (True, default), or their
+            nearest translate, rotate and scale only (False).
+        joint_names: ``"stored"`` (default) names the joints as the archive
+            does, numbered when it carries no names; ``"numbered"`` numbers
+            them; a list gives one name per bone, in the order of the weight
+            columns, a synthetic root (``root_joint="new"``) last. Each driver
+            is named after its joint plus ``_driver``.
+        driver_transforms: Key a driver transform above each joint (True,
+            default), or the joints themselves (False; needs ``shear=False``).
 
     Returns:
         The names of the created nodes.
 
     Raises:
         RuntimeError: If not running inside Maya or mayapy.
-        ValueError: If ``frame_step`` or ``interpolation`` is invalid, the
+        ValueError: If ``frame_step`` or ``interpolation`` is invalid,
+            ``driver_transforms`` is False while ``shear`` is True, the
             selection is not a single mesh, the mesh does not match the
-            compressed rest pose, ``shape_names`` has the wrong length, or
-            ``duplicate_mesh`` is False and the mesh already has deformers.
+            compressed rest pose, ``shape_names`` has the wrong length,
+            ``duplicate_mesh`` is False and the mesh already has deformers, or
+            ``joint_names`` are not usable (see :func:`resolve_joint_names` and
+            :func:`joint_node_names`) or already taken in the scene.
 
     References:
         Paper Section 3, Equation 7; user guide "Maya rig workflow" section 4.
     """
     validate_key_layout(frame_step, interpolation)
+    _validate_keyed_nodes(shear, driver_transforms)
     api = _import_maya()
     cmds = api.cmds
     skin = CompressedSkin.from_npz(compressed_path)
     names = validate_shape_names(shape_names, skin.n_shapes)
     keys = _key_sequence(skin.n_shapes, frame_step, return_to_neutral)
+    chosen_names = resolve_joint_names(joint_names, skin)
+    joint_nodes, driver_nodes = joint_node_names(chosen_names, skin.n_bones, name)
+    if chosen_names is not None:
+        _ensure_names_free(
+            api, [*joint_nodes, *(driver_nodes if driver_transforms else [])]
+        )
 
     source = _resolve_mesh_transform(api, mesh)
     if not duplicate_mesh:
@@ -589,12 +755,18 @@ def build_skinned_rig(  # noqa: PLR0913
 
     bind = joint_bind_matrices(skin, rest_to_scene)
     root = cmds.createNode("joint", name=f"{name}_root")
-    drivers, joints = _create_joints(api, root, bind, name)
+    if driver_transforms:
+        drivers, joints = _create_joints(api, root, bind, joint_nodes, driver_nodes)
+    else:
+        joints = _create_keyed_joints(api, root, bind, joint_nodes)
+        drivers = joints
     skin_cluster = _bind(api, target, joints, skin, name)
 
     frames = frame_joint_matrices(skin.delta_transforms(), bind, rest_to_scene)
     keyed = joint_key_matrices(frames, frame_step, interpolation, return_to_neutral)
-    _key_driver_frames(api, drivers, keyed, _tangent_types(interpolation))
+    if not shear:
+        keyed = [(time, without_shear(matrices)) for time, matrices in keyed]
+    _key_frames(api, drivers, keyed, _tangent_types(interpolation), shear)
     _add_current_shape_attribute(api, root, names, keys)
     end = keys[-1][0]
     cmds.playbackOptions(
@@ -756,8 +928,24 @@ def _to_maya_matrix(matrix: npt.NDArray[np.floating]) -> list[float]:
     return [float(value) for value in np.asarray(matrix).T.ravel()]
 
 
+def _ensure_names_free(api: _MayaApi, nodes: list[str]) -> None:
+    """Raises before anything is built if a scene node already has one of ``nodes``' names."""
+    taken = [node for node in nodes if api.cmds.objExists(node)]
+    if taken:
+        raise ValueError(
+            f"{len(taken)} joint or driver name(s) are already taken in the scene, "
+            f"first {taken[0]!r}; Maya would rename the new nodes. Rename or delete "
+            "those nodes, build in a scene without them, or pass "
+            "joint_names='numbered' to number the new joints."
+        )
+
+
 def _create_joints(
-    api: _MayaApi, root: str, bind_matrices: npt.NDArray[np.floating], name: str
+    api: _MayaApi,
+    root: str,
+    bind_matrices: npt.NDArray[np.floating],
+    joint_names: list[str],
+    driver_names: list[str],
 ) -> tuple[list[str], list[str]]:
     """Creates a driver transform and a joint per bone under ``root``.
 
@@ -768,7 +956,8 @@ def _create_joints(
         api: The Maya modules.
         root: Parent for every driver. Must sit at the identity.
         bind_matrices: Joint world matrices, shape (P, 4, 4).
-        name: Node name prefix.
+        joint_names: Name of each joint, in bone order.
+        driver_names: Name of each joint's driver, in bone order.
 
     Returns:
         Tuple of (driver names, joint names), both in bone order.
@@ -776,18 +965,43 @@ def _create_joints(
     cmds = api.cmds
     drivers = []
     joints = []
-    for index, bind in enumerate(bind_matrices):
-        driver = cmds.createNode(
-            "transform", name=f"{name}_joint_{index:03d}_driver", parent=root
-        )
+    for bind, joint_name, driver_name in zip(
+        bind_matrices, joint_names, driver_names, strict=True
+    ):
+        driver = cmds.createNode("transform", name=driver_name, parent=root)
         _set_local_matrix(api, _transform_fn(api, driver), bind)
-        joint = cmds.createNode(
-            "joint", name=f"{name}_joint_{index:03d}", parent=driver
-        )
+        joint = cmds.createNode("joint", name=joint_name, parent=driver)
         cmds.setAttr(f"{joint}.segmentScaleCompensate", 0)
         drivers.append(driver)
         joints.append(joint)
     return drivers, joints
+
+
+def _create_keyed_joints(
+    api: _MayaApi,
+    root: str,
+    bind_matrices: npt.NDArray[np.floating],
+    joint_names: list[str],
+) -> list[str]:
+    """Creates a joint per bone directly under ``root``, placed at its bind matrix.
+
+    Args:
+        api: The Maya modules.
+        root: Parent for every joint. Must sit at the identity.
+        bind_matrices: Joint world matrices, shape (P, 4, 4).
+        joint_names: Name of each joint, in bone order.
+
+    Returns:
+        The joint names, in bone order.
+    """
+    cmds = api.cmds
+    joints = []
+    for bind, joint_name in zip(bind_matrices, joint_names, strict=True):
+        joint = cmds.createNode("joint", name=joint_name, parent=root)
+        cmds.setAttr(f"{joint}.segmentScaleCompensate", 0)
+        _set_local_matrix(api, _transform_fn(api, joint), bind)
+        joints.append(joint)
+    return joints
 
 
 def _transform_fn(api: _MayaApi, node: str) -> Any:
@@ -905,36 +1119,43 @@ def _set_skin_weights(
     )
 
 
-def _key_driver_frames(
+def _key_frames(
     api: _MayaApi,
-    drivers: list[str],
+    nodes: list[str],
     keyed: list[tuple[int, npt.NDArray[np.float64]]],
     tangents: tuple[str, str],
+    shear: bool,
 ) -> None:
-    """Keys every driver's transform channels on every keyed frame.
+    """Keys the transform channels of every keyed node on every keyed frame.
 
     Args:
         api: The Maya modules.
-        drivers: Driver transform names, in bone order.
+        nodes: The node keyed for each bone, in bone order: its driver
+            transform, or the joint itself. Each sits under the root, at the
+            identity, so its local matrix is its world matrix.
         keyed: (frame, joint world matrices of shape (P, 4, 4)) of every
             keyed frame, as from :func:`joint_key_matrices`.
         tangents: In and out tangent types of every key.
+        shear: Key the shear channels too. Without, the matrices must be
+            shear-free; the shear the decomposition leaves (rounding only) is
+            reset to zero.
     """
     cmds = api.cmds
-    channels = ["translate", "rotate", "scale", "shear"]
-    transforms = [_transform_fn(api, driver) for driver in drivers]
+    channels = ["translate", "rotate", "scale", *(["shear"] if shear else [])]
+    transforms = [_transform_fn(api, node) for node in nodes]
     for time, matrices in keyed:
-        for driver, fn_transform, matrix in zip(
-            drivers, transforms, matrices, strict=True
-        ):
+        for node, fn_transform, matrix in zip(nodes, transforms, matrices, strict=True):
             _set_local_matrix(api, fn_transform, matrix)
             cmds.setKeyframe(
-                driver,
+                node,
                 attribute=channels,
                 time=time,
                 inTangentType=tangents[0],
                 outTangentType=tangents[1],
             )
+    if not shear:
+        for node in nodes:
+            cmds.setAttr(f"{node}.shear", 0.0, 0.0, 0.0, type="double3")
 
 
 def _add_current_shape_attribute(

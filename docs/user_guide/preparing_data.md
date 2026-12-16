@@ -70,9 +70,12 @@ rest mesh; the exporter names the offending mesh otherwise.
 
 If you want the output's joints to line up with real joints in your rig, pass
 their names. Their world matrices are written under `rest_joint_matrices`,
-already transposed into the package's column-vector convention, and their
+already transposed into the package's column-vector convention, their
 hierarchy under `joint_parents`: each joint's nearest ancestor among the joints
-you passed, skipping offset groups and joints you left out.
+you passed, skipping offset groups and joints you left out, and their names
+under `joint_names`: each joint's own name, without DAG path or namespace. The
+compressed file keeps those names, so the rig builder names its joints like
+yours.
 
 ```python
 MayaBlendshapeExporter(
@@ -98,8 +101,8 @@ Two things to know before doing this:
 
 `deltas`, `rest_verts`, `rest_faces`, empty `inbetween_info` and
 `combination_info`, `shape_names` (the blendShape target aliases or the target
-mesh names, in order), and `rest_joint_matrices` and `joint_parents` when joints
-were given. The
+mesh names, in order), and `rest_joint_matrices`, `joint_parents` and
+`joint_names` when joints were given. The
 file loads with `BlendshapeModelData.from_npz` on any machine.
 
 ## Option 2: OBJ files through Maya's importer

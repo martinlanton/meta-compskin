@@ -16,7 +16,8 @@ to anneal the influence budget (see :func:`metacompskin.model_fit.build_training
 
 If the model file carries ``rest_joint_matrices`` (the exporter writes them
 when given ``joints``) they are used unless ``--ignore-joint-matrices`` is
-passed; each joint then only drives the vertices nearest to it along the mesh,
+passed, and the joints' ``joint_names`` go into the archive so the rig builder
+names its joints after them; each joint then only drives the vertices nearest to it along the mesh,
 ``--candidate-joints-per-vertex`` sets how many joints a vertex may use (0 turns
 the filter off). With joints the weights start from each vertex's distance to
 them (``--weight-init noise`` starts from random values instead). If the file
@@ -214,6 +215,13 @@ def build_parser() -> argparse.ArgumentParser:
         "motion (default 0, off).",
     )
     parser.add_argument(
+        "--weight-smoothing",
+        type=float,
+        default=None,
+        help="Strength of a penalty on uneven weights, so a joint moved alone moves "
+        "its patch evenly; relative to the data's motion (default 0, off).",
+    )
+    parser.add_argument(
         "--translation-unit",
         choices=["model", "head"],
         default=None,
@@ -262,6 +270,8 @@ def main(argv: list[str] | None = None) -> Path:
     settings = _compressor_settings(args)
     if not args.ignore_joint_matrices:
         settings["rest_joint_matrices"] = _stored_joint_matrices(model_path)
+        if settings["rest_joint_matrices"] is not None:
+            settings["joint_names"] = _stored_joint_names(model_path)
         if settings["rest_joint_matrices"] is not None and args.joint_hierarchy:
             parents = _stored_joint_parents(model_path)
             if parents is None:
@@ -312,6 +322,7 @@ def _compressor_settings(args: argparse.Namespace) -> dict[str, Any]:
         "transform_channels",
         "rotation_penalty",
         "translation_unit",
+        "weight_smoothing",
     ):
         value = getattr(args, option, None)
         if value is not None:
@@ -337,6 +348,21 @@ def _stored_joint_matrices(model_path: Path) -> np.ndarray | None:
         if "rest_joint_matrices" not in archive.files:
             return None
         return archive["rest_joint_matrices"]
+
+
+def _stored_joint_names(model_path: Path) -> list[str] | None:
+    """Reads ``joint_names`` from a model file, if present.
+
+    Args:
+        model_path: Model NPZ path.
+
+    Returns:
+        Name per joint, length P, or None when the file has none.
+    """
+    with np.load(model_path, allow_pickle=True) as archive:
+        if "joint_names" not in archive.files:
+            return None
+        return [str(name) for name in archive["joint_names"]]
 
 
 def _stored_joint_parents(model_path: Path) -> np.ndarray | None:

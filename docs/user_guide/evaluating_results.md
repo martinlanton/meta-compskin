@@ -67,6 +67,41 @@ shape name tells you what to test in the rig.
 Note that `compute_frame_vertices` returns positions in the **centred** frame
 (the output file's `rest`), hence the subtraction above.
 
+## Weights and keys
+
+Two measures in `metacompskin.skin_measures` read the compressed file without
+torch, so they also run inside Maya.
+
+- **`weight_roughness(weights, faces)`**: how far each vertex's weight for
+  each joint lies from its neighbours' mean. `rms` is taken over the vertices
+  inside each joint's patch (neighbours' mean at least 0.1); `lagging_vertices`
+  counts those more than 0.25 below their neighbours, the ones a joint moved
+  on its own leaves behind. Lower is smoother. The solver's `weight_smoothing`
+  lowers it ([Smooth weights](compressing.md#smooth-weights)).
+- **`shear_free_loss(skin, model_rest)`**: per shape at full weight, the
+  largest distance between the skin with the exact joint matrices and with
+  their closest translate, rotate and scale (`worst`), next to the shape's
+  largest motion (`motion`). It is what keying without shear loses
+  ([Maya rig workflow](maya_rig_workflow.md#35-the-transforms-are-not-rigid)).
+  It needs the model's own rest vertices, as given to the compressor: the
+  output stores the rest pose centred, the joints where you placed them, and
+  a shear acts about its joint.
+
+```python
+import numpy as np
+from metacompskin.maya_rig_builder import CompressedSkin
+from metacompskin.skin_measures import shear_free_loss, weight_roughness
+
+skin = CompressedSkin.from_npz("exports/head_compressed.npz")
+model_rest = np.load("exports/head.npz")["rest_verts"]  # the model as exported
+roughness = weight_roughness(skin.weights, skin.quads)
+loss = shear_free_loss(skin, model_rest)
+moving = loss.motion > 0
+share = np.median(loss.worst[moving] / loss.motion[moving])
+print(f"roughness {roughness.rms:.4f}, lagging {roughness.lagging_vertices}")
+print(f"without shear: {100 * share:.1f}% of a shape's motion at the median")
+```
+
 ## Looking at it
 
 Numbers do not show whether an error is a visible dent or a hidden vertex.

@@ -76,6 +76,25 @@ class TestRootJoint:
         assert compressor.root_joint == 3
         assert compressor.number_of_bones == 7
 
+    @pytest.mark.parametrize("root_joint", [0, 11, "new"])
+    def test_output_has_one_rest_transform_per_weight_column(
+        self, grid_model_data, tmp_path, root_joint
+    ):
+        compressor = CompressedSkinningSolver(
+            model_data=grid_model_data,
+            rest_joint_matrices=_joint_matrices_at(_grid_joint_positions(12)),
+            root_joint=root_joint,
+            max_influences=4,
+            iterations=10,
+            total_nnz_B_rt=60,
+        )
+        output = tmp_path / "compressed.npz"
+
+        compressor.run(output_location=output)
+
+        result = np.load(output)
+        assert result["restXform"].shape[0] == result["weights"].shape[1]
+
     def test_rejects_out_of_range_index(self, grid_model_data):
         with pytest.raises(ValueError, match="root_joint"):
             CompressedSkinningSolver(

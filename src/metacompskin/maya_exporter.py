@@ -72,6 +72,18 @@ def _import_maya() -> tuple[Any, Any]:
     return cmds, OpenMaya
 
 
+def short_node_names(nodes: Sequence[str]) -> list[str]:
+    """Each node's own name, without its DAG path or namespace.
+
+    Args:
+        nodes: Node names as given, e.g. ``"|face_GRP|rig:L_lip"``.
+
+    Returns:
+        The names alone, in the same order, e.g. ``"L_lip"``.
+    """
+    return [node.rsplit("|", 1)[-1].rsplit(":", 1)[-1] for node in nodes]
+
+
 def nearest_listed_ancestors(
     joints: Sequence[str], parent_of: Callable[[str], str | None]
 ) -> list[int]:
@@ -112,6 +124,10 @@ class MayaBlendshapeExporter:
     - ``joint_parents``: for each exported joint, the index of its nearest
       ancestor among the exported joints, or -1 (only when ``joints`` is
       provided). Suitable for ``CompressedSkinningSolver``'s ``joint_parents`` argument.
+    - ``joint_names``: each exported joint's own name, without DAG path or
+      namespace (only when ``joints`` is provided). Suitable for
+      ``CompressedSkinningSolver``'s ``joint_names`` argument, which stores
+      them in the compressed archive so the rig builder names its joints the same.
 
     Points are read in object space, so targets that have been translated
     aside for layout in the scene still produce correct deltas.
@@ -148,7 +164,8 @@ class MayaBlendshapeExporter:
             target_meshes: Optional list of target mesh names to diff against
                 the rest mesh instead of using a blendShape node.
             joints: Optional list of joint names whose world-space rest
-                matrices are exported as ``rest_joint_matrices``.
+                matrices are exported as ``rest_joint_matrices``, with their
+                parents (``joint_parents``) and own names (``joint_names``).
 
         Raises:
             ValueError: If both blendshape_node and target_meshes are given,
@@ -210,6 +227,7 @@ class MayaBlendshapeExporter:
             data["joint_parents"] = np.array(
                 self._joint_parents(self.joints), dtype=np.int64
             )
+            data["joint_names"] = np.array(short_node_names(self.joints))
 
         output_path = Path(output_path)
         if output_path.suffix != ".npz":

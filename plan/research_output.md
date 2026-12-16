@@ -13,8 +13,7 @@ family of joint transforms, measuring the error the eye sees, fitting for how
 the shapes are used, redundancy between shapes, constraints on the weights,
 joint placement, objectives for the worst error, and hybrid representations.
 §14 extends the bibliography (entries 29 onward) and §15 the verification
-notes. The measurements behind §13, and the plan built on them, are in
-[roadmap.md](roadmap.md).
+notes.
 
 Revision 3 was the deliverable requested in
 [specs.md](specs.md) §9, with the failure traces from
@@ -872,10 +871,10 @@ qualitatively or as relative figures, as in §6.
 | R3, proximity initialisation (§5.3) | **Confirmed, and the largest single lever.** The distance start alone doubled the pass rate, at the best average error of any arm. Alternative starts (sharper falloff, nearest joint plus a share on the rest, heat weights, a broader smooth start) all landed in the same band. | Default with joint matrices. Starting the transforms at zero instead of noise gives the same result and makes the solve independent of the seed. |
 | R3, distance penalty (§5.3) | **The form written in §5.3 is degenerate once a root exists.** $\rho$ is zero on the root, so shrinking every joint weight while the transforms grow lowers the penalty at no cost in fit. Weight at the joints collapsed, joints travelled several times farther than the skin they drive, and the §7 pass rate, which leaves the root out, rose all the same. The corrected form penalises each vertex's *share* of joint weight on far joints; the last phase refits without the penalty inside the support it left; a guard returns moving skin stranded on the root to its joints, with a floor on the nearest one. | Released, off by default. Its strength is still being chosen. |
 | R3, warm-up choice (E3) | Run. The warm-up stays (see R0). | Closed. |
-| R4, weight Laplacian (§5.4) | Not built. | Open; see roadmap. |
+| R4, weight Laplacian (§5.4) | Built as `weight_smoothing`: the squared one-ring Laplacian of each vertex's weight shares, the root counted, scaled by mean(A²) and a strength. `skin_measures.weight_roughness` measures what it acts on. | Released, off by default. Its strength is still being chosen. |
 | §5.5, idle joints | Not built. Not reported as a problem since the distance start. | Parked. |
 | E5, fixed-weights bound | Run. A fixed smooth distance bind passes about four joints in ten at roughly twice the solver's average error; a fixed nearest-joint bind about six in ten at well over three times. **The reading rule was wrong:** the nearest-joint bind was taken as the locality ceiling, and a later penalty run passed more joints than it. With a root, a joint passes the §7 bar by holding only a little weight, close to itself. | The pass rate alone is not a sufficient measure (see below). |
-| E6, importance weights | Not built. | Open; see roadmap. |
+| E6, importance weights | Not built. | Open. |
 | E9, metric on existing outputs | Done, and now part of every run. | In use. |
 | E10, anonymous-path fragility | The path without joint matrices did not collapse at the budgets tested. | Closed unless a failure appears. |
 | §7, the bar | In use. Refinement 1 (calibrate each joint against a reference bind) is still open. | See below for the measures added beside it. |
@@ -902,15 +901,15 @@ Three lessons carry forward:
 3. **Structural predictions need a measurement before a build.** The
    hierarchy and the mask demotion both read well on paper and both failed.
    The cheapest check that would have caught them, an exact solve of one
-   factor with the other fixed on a finished result, needs no training; the
-   roadmap makes that a standard first step.
+   factor with the other fixed on a finished result, needs no training, and
+   is worth making a standard first step.
 
 ## 13. Literature for the next directions (Revision 4)
 
 Each subsection gives what the literature offers, then what this repository
 takes from it. Numbers in brackets refer to the bibliography (§10 for 1 to
-28, §14 from 29). Codes such as Q1 or L2 are items of [roadmap.md](roadmap.md),
-and "finding F3" is a measurement listed in its §3. The SIGGRAPH course
+28, §14 from 29). Measurements cited here were made with exact solves on
+finished results of the public sample heads (see §15). The SIGGRAPH course
 notes on skinning [72] are the general background for §13.1, §13.2 and §13.6.
 
 ### 13.1 The solve as sparse coding: exact refits and choosing the support
@@ -950,14 +949,14 @@ fact: it takes Adam steps and projects.
   ranks coefficients by how training moves them instead of by size. Both
   address the lock-in described in the annealing notes §3.
 
-*Take.* Measured on finished results (findings F1 and F2): refitting both
+*Take.* Measured on finished results: refitting both
 factors exactly on the solver's own supports gains almost nothing, and
 re-choosing the deltas' support by OBS, alternated with exact weights, gains
 about a tenth of the loss and a twentieth of either error. **The optimiser is
 not the bottleneck**, which closes "a better optimiser" as a quality lever
 and leaves the paper's claim standing. What survives is small and cheap: an
-OBS re-selection with an exact refit as a post-process (Q5), and the exact
-solves as a measuring instrument (M4), for instance to price a constraint
+OBS re-selection with an exact refit as a post-process, and the exact
+solves as a measuring instrument, for instance to price a constraint
 before building it into the solver.
 
 ### 13.2 The family of joint transforms
@@ -988,20 +987,20 @@ because blended linearised rotations are not rotations (paper §1 and §3.1).
   rotation and a scale along its axes, and layer poses channel by channel. A
   linearised rotation of more than a few degrees is not representable there:
   it carries a stretch across its axis, and layering rotations is not adding
-  matrices. Finding F7 measures what a finished result loses when stored
-  that way.
+  matrices. An exact measurement on a finished result shows what it loses
+  when stored that way.
 
 *Take.* Adding the six symmetric coefficients (three scales, three shears) to
 the basis keeps the family closed under blending and costs nothing at runtime
 for the same number of non-zeros; the budget projection then chooses which
 kind of coefficient each joint and shape deserves. With exact solves it is
-the largest gain in accuracy found so far (finding F3), on two conditions.
+the largest gain in accuracy found so far, on two conditions.
 The delta budget has to grow with it: at today's budget twelve kinds of
 coefficient compete for the same non-zeros and the gain mostly vanishes; at
 about twice the budget most of it is there. And the runtime has to take
 matrices. Where it does not, the opposite direction applies: keep the
-rotations small enough to survive the engine's channels (L3). Which of the
-two holds is the first decision the roadmap asks for (M1, Q1).
+rotations small enough to survive the engine's channels. Which of the
+two holds is the first thing to settle.
 
 ### 13.3 Measuring the error the eye sees
 
@@ -1030,7 +1029,7 @@ a poor proxy for what a viewer notices on a shaded surface.
   over the surface. A compressed-skinning face is the worst case for the
   standard formula: hundreds of joints that mostly translate, with the
   surface's change of orientation carried almost entirely by how the weights
-  vary. Finding F6 measures it: engine-style skinned normals recover almost
+  vary. Measured on a finished result, engine-style skinned normals recover almost
   none of the change of normal.
 - **What engines do.** Standard GPU skinning transforms the stored normal
   and tangent with the blended matrices. Unreal Engine's skin cache does so
@@ -1050,21 +1049,21 @@ a poor proxy for what a viewer notices on a shaded surface.
   nasolabial fold more.
 
 *Take.* Report normal error in degrees beside MAE and MXE, both for normals
-recomputed from the skinned positions and for engine-style skinned normals
-(M2), and find out which of the two the target engine uses. A normal term in
-the fit of the deltas was priced with exact solves (finding F6): it removes
+recomputed from the skinned positions and for engine-style skinned normals,
+and find out which of the two the target engine uses. A normal term in
+the fit of the deltas was priced with exact solves: it removes
 about a third of the skinned-normal error for a large loss in position
 accuracy, because joint rotations blended by smooth weights cannot follow
 fine changes of orientation. The fix belongs in the engine: recompute the
-normals, or apply the correction of [46] (Q4). Re-tune $\alpha$ under the
-residual form against the normal measure (Q3); add importance weights (Q7).
+normals, or apply the correction of [46]. Re-tune $\alpha$ under the
+residual form against the normal measure; add importance weights.
 
 ### 13.4 Fitting for how the shapes are used
 
 The solver minimises the error of every shape taken alone at full strength.
 A face is never shown that way: the rig turns a few dozen controls into
 activations of several shapes at once, correctives fire with their parents,
-and the errors of active shapes add (finding F4).
+and the errors of active shapes add.
 
 - Lewis et al. [50] is the reference on how correctives, in-betweens and
   combination shapes are built and driven.
@@ -1080,8 +1079,8 @@ and the errors of active shapes add (finding F4).
   rig itself, as rig-conversion and rig-approximation work does to build its
   example sets [39, 53, 54, 55].
 
-*Take.* Measure the error on frames of real or sampled animation (M3); then
-weight the loss by $\Sigma$ (Q2). The cheaper idea, spending the delta
+*Take.* Measure the error on frames of real or sampled animation; then
+weight the loss by $\Sigma$. The cheaper idea, spending the delta
 budget by how much each shape is used while leaving the loss alone, was
 priced with exact solves and gains little: the frames improve by a few
 percent and the worst single shape gets much worse.
@@ -1089,7 +1088,7 @@ percent and the worst single shape gets much worse.
 ### 13.5 Redundancy between shapes
 
 The delta budget is spent per shape, as if shapes were unrelated. They are
-not (finding F5): a few dozen directions carry almost all of the energy of a
+not: a few dozen directions carry almost all of the energy of a
 few hundred shapes, and many correctives are close to a signed multiple of
 another shape.
 
@@ -1103,10 +1102,10 @@ another shape.
 \tilde{\mathbf{B}}$ with $\mathbf{T}$ holding one or two entries per shape
 (a shape stored as a multiple of its nearest relative plus a remainder),
 lets one set of non-zeros serve several shapes. At runtime it is one extra
-sparse product on the activations. Because finding F2 shows that the delta
+sparse product on the activations. Because the measurements show that the delta
 budget is not what limits accuracy at the budgets in use, this is first a
 route to a smaller budget at equal error, and a quality lever only at tight
-budgets (Q6).
+budgets.
 
 ### 13.6 Constraints on the weights: anchors, monotone falloff, symmetry
 
@@ -1131,16 +1130,17 @@ used) and a soft penalty (a preference). Neither says how much weight a joint
 must hold at its own position, which is the criterion riggers actually state.
 A *floor* would: every vertex keeps a guaranteed share on its nearest joint,
 largest at the joint and falling to zero where the next joint is as close
-(L1; the stranding guard already implements such a floor for a few
-vertices). Priced with exact solves on a finished result, it is expensive
-(finding F12): the vertices a floor binds are the ones whose nearest joint
+(the stranding guard already implements such a floor for a few
+vertices). Priced with exact solves on a finished result, it is expensive:
+the vertices a floor binds are the ones whose nearest joint
 moves differently from them, and the worst error triples for a small gain in
 weight at the joint. The pinning in bounded biharmonic weights works because
 nothing else is being fitted; here the fit pulls the other way. What the same
 exact solves show instead is that the *start* decides how local the result
-is (finding F13, L2). Monotone falloff (L6), mirrored weights for a symmetric
-layout (L4) and the weight Laplacian of §5.4 (L5) are the remaining members
-of the family, and each can be priced the same way before it is built. Any
+is. Monotone falloff and mirrored weights for a symmetric
+layout are the remaining members of the family, and each can be priced
+the same way before it is built; the weight Laplacian of §5.4 is now
+built, as `weight_smoothing`. Any
 constraint on the weights alone falls under lesson 1 of §12: read it
 together with joint travel and the root's share.
 
@@ -1162,7 +1162,7 @@ skin it should drive.
 
 *Take.* First a report with no solver change: for each joint, the vector
 from the joint to the centre of the skin it drives, and a map of moving skin
-that is far from every joint (L8). The scalp gap found on one of the public
+that is far from every joint. The scalp gap found on one of the public
 heads would have been flagged by such a map before any solve. A
 bounded-drift loop is the same report applied and re-solved, and stays a
 policy question.
@@ -1180,20 +1180,20 @@ policy question.
   gradient, unlike the maximum, and the rest of the mesh is left alone,
   unlike a high power.
 
-*Take.* The worst error barely moved under any relaxation of the budgets
-(finding F2), so it is not bought with capacity; it has to be asked for in
-the objective, or removed by other means (Q3, Q9).
+*Take.* The worst error barely moved under any relaxation of the budgets,
+so it is not bought with capacity; it has to be asked for in
+the objective, or removed by other means.
 
 ### 13.9 Hybrid representations
 
 EigenSkin [67] adds a low-rank displacement correction on top of skinning,
 and rig-approximation networks [53, 68] split a linear part from a learned
-non-linear remainder. Measured on our residual (finding F8), a low-rank
+non-linear remainder. Measured on our residual, a low-rank
 correction does not pay: the remaining error is spread over many directions.
 A *sparse* correction does: storing the largest few hundred to few thousand
 per-vertex, per-shape errors exactly removes about half of the worst error.
 It leaves pure skinning, so it is an option for pipelines that can afford a
-small morph-target pass, not a default (Q9).
+small morph-target pass, not a default.
 
 ### 13.10 Distances on the surface
 
@@ -1224,14 +1224,14 @@ method below acts on one of them only.
    MAE about 0.007 mm on one public head; that floor does not move with $L$.
 2. **The budget gap**: what the cut to $L$ non-zeros costs against no cut.
    With six coefficients at today's $L$ it is about a fifth of the loss
-   (roadmap F2); with twelve coefficients at today's $L$ it is most of the
-   loss (F3).
+  ; with twelve coefficients at today's $L$ it is most of the
+   loss.
 3. **The optimiser gap**: what Adam and the projection leave against the
-   best fit on the same supports. Under 1% of the loss (F1).
+   best fit on the same supports. Under 1% of the loss.
 
 So a better optimiser, penalty or ramp can only recover the budget gap and
 the part of the representation gap that is a matter of basin (the weights'
-support, F13). It cannot reach accuracy the unconstrained family lacks. This
+support). It cannot reach accuracy the unconstrained family lacks. This
 is why "freeing budget" helps much less than intuition suggests when the
 budget is not what binds, and a great deal when it is (§13.13).
 
@@ -1272,7 +1272,7 @@ loses nothing, many deltas are translations that cost the same in either
 frame, and the remaining error is mostly the representation gap. Limits: one
 head, one seed, weights from a centre-pivot solve (a bias against the joint
 pivot), OBS selection rather than the solver's magnitude cut. A solve with
-joint pivots is the next step (roadmap Q10).
+joint pivots is the next step.
 
 - **Group sparsity.** Counting non-zero *blocks* (one per joint and shape)
   instead of coefficients makes the budget independent of the pivot, since
@@ -1280,7 +1280,7 @@ joint pivots is the next step (roadmap Q10).
   own greedy method, block OMP [74], with guarantees from a block coherence;
   the convex route is the mixed $\ell_2/\ell_1$ norm (group lasso), surveyed
   with its proximal operators and working-set solvers in [75]. *Take:* what
-  the budget should count is a question about the runtime (roadmap D10): a
+  the budget should count is a question about the runtime: a
   runtime that stores and blends whole $3\times4$ blocks pays per block, and
   then twelve coefficients cost no more storage than six per kept block.
   The block saliency for OBS is the same formula with a small inverse per
@@ -1296,7 +1296,7 @@ and all three fit the solver's structure.
   $L_0$-regularised least squares by coordinate descent and then by local
   swaps (drop one coefficient, add another, keep the swap if the loss falls),
   and report that the swaps give clearly better supports than coordinate
-  descent or thresholding alone. *Take:* the natural extension of Q5's
+  descent or thresholding alone. *Take:* the natural extension of an exact
   finishing step: our loss is quadratic in the deltas, so the exact change of
   a swap is a rank-two update of one shape's small system.
 - **Exact and nonconvex penalties.** The trimmed lasso [78] penalises the sum
@@ -1327,10 +1327,10 @@ basin. iPALM [85] is the principled form of what the solver does today
 convergence to a critical point for nonconvex, nonsmooth problems such as
 sparse factorisation.
 
-*Take.* F1 says the optimiser finishes its own basin; F13 says the basin is
-chosen early and decides locality. Variable projection is the one method in
+*Take.* The measurements say the optimiser finishes its own basin, and that
+the basin is chosen early and decides locality. Variable projection is the one method in
 this list that changes *which* basin is reached rather than how well it is
-finished, so it belongs with the locality work (L2) as much as with quality.
+finished, so it belongs with the locality work as much as with quality.
 The exact delta solve it needs is the one used for the findings. Price it on the
 CPU first: variable projection on the weights from the distance start,
 against the solver's result, on the loss, MAE, MXE and the locality
@@ -1387,7 +1387,7 @@ density and sharpness. Three fields answer parts of that question.
   with the exact delta solve (weights fixed), so they can
   calibrate the joint-spacing rule above on the four heads.
 - **Sharpness, and its direction.** The worst errors sit where the target
-  is sharp (F11). Three refinements, cheapest first. (i) Per-vertex alpha,
+  is sharp. Three refinements, cheapest first. (i) Per-vertex alpha,
   lower where the shapes are sharp, from the same curvature measure: one
   product in the smoothness term. (ii) Principal directions: Taubin's
   curvature tensor [96] gives, per vertex, the principal curvatures and
@@ -1406,7 +1406,7 @@ density and sharpness. Three fields answer parts of that question.
 ### 13.17 Moving the joints before the solve
 
 The owner allows a first pass that moves the supplied joints within a bound
-(5 mm by default), symmetrically, before the final solve (roadmap L9).
+(5 mm by default), symmetrically, before the final solve.
 
 - **For tweakers, the centre of the skin they drive.** A tweaker's skin
   mostly slides, so the natural target is the motion-weighted centre of
@@ -1415,8 +1415,7 @@ The owner allows a first pass that moves the supplied joints within a bound
   (entry 64), the standard way to spread sites evenly over what they cover.
   The bound is best relative: a fraction of the distance to the nearest
   other joint lets sparse joints (the neck) move further than dense ones
-  (the lips), and below one half no two joints can meet. A prototype is
-  measured in the roadmap (L9).
+  (the lips), and below one half no two joints can meet.
 - **For pivot joints, the centre of rotation.** The jaw and the eyelids
   rotate, and the centre of their skin is the wrong target (the prototype
   wants to move the jaw by 34 to 39 mm). Biomechanics estimates joint
@@ -1433,8 +1432,8 @@ The owner allows a first pass that moves the supplied joints within a bound
   sampled elsewhere. Greedy selection by mutual information has a
   constant-factor guarantee [94], and graph signal processing gives
   sampling sets for band-limited signals on a mesh graph [95]. *Take:* the
-  basis for a separate tool that suggests where a joint is missing (the
-  coverage gap of §2 of the roadmap), not for moving existing ones.
+  basis for a separate tool that suggests where a joint is missing, not
+  for moving existing ones.
 
 ## 14. Annotated bibliography, continued (Revision 4)
 
@@ -1446,7 +1445,7 @@ it. Numbering continues from §10.
     https://doi.org/10.1137/100806278
     Iterative hard thresholding with an exact least-squares fit on the
     selected support at every iteration. *Take:* support and values should be
-    made consistent by a refit; the template for Q5.
+    made consistent by a refit; the template for an exact finishing step.
 30. **P. Jain, A. Tewari, P. Kar. *On Iterative Hard Thresholding Methods for
     High-dimensional M-Estimation.* NeurIPS 2014.**
     https://arxiv.org/abs/1410.5137
@@ -1464,7 +1463,8 @@ it. Numbering continues from §10.
     Saliency from the inverse Hessian, with the remaining weights adjusted
     when one is removed; outperforms magnitude pruning and Optimal Brain
     Damage. *Take:* exact for our quadratic delta problem; the selection rule
-    of Q5 and of the measuring instrument M4.
+    of an exact finishing step, and of a measure of what each coefficient
+    is worth.
 33. **M. Aharon, M. Elad, A. Bruckstein. *K-SVD: An Algorithm for Designing
     Overcomplete Dictionaries for Sparse Representation.* IEEE Transactions
     on Signal Processing 54(11), 2006.** Cited by the compskin paper.
@@ -1483,7 +1483,7 @@ it. Numbering continues from §10.
     https://proceedings.neurips.cc/paper/2020/hash/ee76626ee11ada502d5dbf1fb5aae4d2-Abstract.html
     Sparse forward pass, a somewhat larger set updated in the backward pass,
     so the mask can change during training. *Take:* the mechanism for
-    re-entry if lock-in is ever shown to cost accuracy; not needed now (F1).
+    re-entry if lock-in is ever shown to cost accuracy; not needed now.
 36. **V. Sanh, T. Wolf, A. Rush. *Movement Pruning: Adaptive Sparsity by
     Fine-Tuning.* NeurIPS 2020.** https://arxiv.org/abs/2005.07683
     Rank weights by how training moves them, not by their size. *Take:* as
@@ -1493,7 +1493,7 @@ it. Numbering continues from §10.
     https://dcgi.fel.cvut.cz/publications/2007/kavan-i3d-sad/
     Skinning approximations of deformations that are not quasi-articulated,
     with transformations fitted in the least-squares sense. *Take:* skin is
-    such a deformation; evidence for non-rigid joint transforms (Q1).
+    such a deformation; evidence for non-rigid joint transforms.
 38. **T. Mukai. *Building Helper Bone Rigs from Examples.* I3D 2015.**
     Helper bones and their weights fitted to example shapes to correct a
     skeletal rig. *Take:* supplied joints plus fitted correction, the same
@@ -1502,8 +1502,8 @@ it. Numbering continues from §10.
     Proc. ACM Comput. Graph. Interact. Tech. 1(1), 2018.**
     https://dblp.org/rec/journals/pacmcgit/Mukai18
     Converts a rig into a helper-bone rig from sampled poses, with non-rigid
-    helper bones. *Take:* scale and shear on fitted bones (Q1); sampling the
-    rig as the source of training poses (Q2).
+    helper bones. *Take:* scale and shear on fitted bones; sampling the
+    rig as the source of training poses.
 40. **T. Mukai, S. Kuriyama. *Efficient Dynamic Skinning with Low-Rank Helper
     Bone Controllers.* ACM TOG 35(4), SIGGRAPH 2016.**
     Helper-bone rigs driven by low-rank controllers. *Take:* background for
@@ -1513,12 +1513,12 @@ it. Numbering continues from §10.
     https://graphicsinterface.org/wp-content/uploads/gi1992-30.pdf
     Polar decomposition as the way to extract the rotation of a matrix.
     *Take:* how to report and key the rotation and the stretch of an affine
-    joint delta (Q1, L3).
+    joint delta.
 42. **Z. Karni, C. Gotsman. *Spectral Compression of Mesh Geometry.*
     SIGGRAPH 2000.** https://dblp.org/rec/conf/siggraph/KarniG00
     Geometry compression in the eigenbasis of the mesh Laplacian, judged
     with a visual metric rather than position error alone. *Take:* the
-    residual Laplacian term is a metric of this kind (M2, Q3).
+    residual Laplacian term is a metric of this kind.
 43. **O. Sorkine, D. Cohen-Or, S. Toledo. *High-Pass Quantization for Mesh
     Encoding.* SGP 2003.** https://doi.org/10.2312/SGP/SGP03/042-051
     Quantising Laplacian coordinates moves the error to low frequencies,
@@ -1529,8 +1529,7 @@ it. Numbering continues from §10.
     https://doi.org/10.1109/TVCG.2010.38
     STED: local change of edge lengths in space and time, derived from
     subjective experiments, correlating with opinion far better than
-    position metrics. *Take:* a candidate measure for animated results (M2,
-    M3).
+    position metrics. *Take:* a candidate measure for animated results.
 45. **W. M. Czarnecki, S. Osindero, M. Jaderberg, G. Swirszcz, R. Pascanu.
     *Sobolev Training for Neural Networks.* NeurIPS 2017.**
     https://arxiv.org/abs/1706.04859
@@ -1542,52 +1541,53 @@ it. Numbering continues from §10.
     The usual skinned normal is accurate only where the weights are constant
     around a vertex; a GPU method that accounts for the variation of the
     weights over the surface, for linear blend and dual quaternion skinning,
-    with open-source shaders. *Take:* the engine-side fix for F6 (Q4).
+    with open-source shaders. *Take:* the engine-side fix for skinned
+    normals.
 47. **Z. Zhao, D. Weng, H. Guo, J. Hou, J. Zhou. *Facial Auto Rigging from
     4D Expressions via Skinning Decomposition.* ACM Multimedia 2023.**
     https://doi.org/10.1145/3581783.3612934
     Facial rigs from a rigging template and a 4D expression sequence, with a
     soft constraint on joint positions and a fixed sparsity on the weights.
     *Take:* the closest published work to this repository's joint path;
-    bounded joint drift as a soft constraint (L8).
+    bounded joint drift as a soft constraint.
 48. **Z. Zhao, Y. Cheng, D. Weng, Z. Tian. *Auto Facial Rigging of Digital
     Humans Based on Normal Constrained Skinning Decomposition.* IEEE ISMAR
     Adjunct 2024.**
     https://pure.bit.edu.cn/en/publications/auto-facial-rigging-of-digital-humans-based-on-normal-constrained/
     Adds normal constraints to the decomposition of 47 to prevent wave-like
-    surface artefacts. *Take:* precedent for a normal term in the loss (Q4).
+    surface artefacts. *Take:* precedent for a normal term in the loss.
 49. **C. H. Lee, A. Varshney, D. W. Jacobs. *Mesh Saliency.* ACM TOG 24(3),
     SIGGRAPH 2005.** https://www.cs.umd.edu/~varshney/papers/mesh_saliency_sig05.pdf
     Regional importance from centre-surround differences of mean curvature.
-    *Take:* an automatic default for importance weights (Q7).
+    *Take:* an automatic default for importance weights.
 50. **J. P. Lewis, K. Anjyo, T. Rhee, M. Zhang, F. Pighin, Z. Deng. *Practice
     and Theory of Blendshape Facial Models.* Eurographics State of the Art
     Reports 2014.** https://doi.org/10.2312/egst.20141042
     The survey of blendshape practice, including correctives and
-    in-betweens. *Take:* how shapes combine at runtime, which is what M3 and
-    Q2 measure and fit.
+    in-betweens. *Take:* how shapes combine at runtime, which is what a fit
+    for how the shapes are used has to measure.
 51. **B. H. Le, K. Villeneuve, C. Gonzalez-Ochoa. *Direct Delta Mush Skinning
     Compression with Continuous Examples.* ACM TOG 40(4), SIGGRAPH 2021.**
     https://doi.org/10.1145/3450626.3459779
     Compresses a delta-mush model into a small one driving virtual bones plus
     a skinning layer, minimising the error over an uncountable set of example
     poses, which reduces to linear matrix factorisation. *Take:* the pose
-    distribution enters as a quadratic form (Q2); two-layer structure (Q6).
+    distribution enters as a quadratic form; two-layer structure.
 52. **N. Srebro, T. Jaakkola. *Weighted Low-Rank Approximations.* ICML
     2003.** https://people.csail.mit.edu/tommi/papers/SreJaa-icml03.pdf
     Factorisation under a weighted error has no closed form and needs
-    iteration. *Take:* background for Q2 and Q7.
+    iteration. *Take:* background for fitting under a weighted error.
 53. **S. W. Bailey, D. Omens, P. DiLorenzo, J. F. O'Brien. *Fast and Deep
     Facial Deformations.* ACM TOG 39(4), SIGGRAPH 2020.**
     https://doi.org/10.1145/3386569.3392397
     A learned approximation of a film facial rig, with an extension for
     high-frequency detail such as wrinkles; cited by the compskin paper as
     future work. *Take:* rig sampling as data; the separate treatment of
-    fine detail (Q9).
+    fine detail.
 54. **D. Holden, J. Saito, T. Komura. *Learning an Inverse Rig Mapping for
     Character Animation.* SCA 2015.** https://doi.org/10.1145/2786784.2786788
     Regression between rig controls and deformation learned from example
-    animation. *Take:* animator-made examples as the pose distribution (Q2).
+    animation. *Take:* animator-made examples as the pose distribution.
 55. **S. Radzihovsky, F. de Goes, M. Meyer. *FaceBaker: Baking Character
     Facial Rigs with Machine Learning.* SIGGRAPH 2020 Talks.**
     https://graphics.pixar.com/library/FaceBaker/paper.pdf
@@ -1598,31 +1598,31 @@ it. Numbering continues from §10.
     2011.** https://doi.org/10.1145/2070781.2024198
     Compresses the blendshape matrix with a hierarchically semi-separable
     representation after block reordering. *Take:* shape sets are highly
-    structured; evidence for Q6.
+    structured; evidence for redundancy between shapes (§13.5).
 57. **B. H. Le, Z. Deng. *Two-layer Sparse Compression of Dense-Weight Blend
     Skinning.* ACM TOG 32(4), SIGGRAPH 2013.**
     https://doi.org/10.1145/2461912.2461949
     Dense skinning weights compressed through a layer of virtual bones,
     described elsewhere as dictionary learning on the weights. *Take:* the
-    two-layer pattern applied to the other factor (Q6).
+    two-layer pattern applied to the other factor.
 58. **A. Jacobson, T. Weinkauf, O. Sorkine. *Smooth Shape-Aware Functions
     with Controlled Extrema.* Computer Graphics Forum 31(5), SGP 2012.**
     https://doi.org/10.1111/j.1467-8659.2012.03163.x
     Smoothness energies with the locations of maxima and minima prescribed
     and all other local extrema prevented. *Take:* weights that only fall
-    away from their joint (L6).
+    away from their joint.
 59. **Y. Wang, A. Jacobson, J. Barbič, L. Kavan. *Linear Subspace Design for
     Real-Time Shape Deformation.* ACM TOG 34(4), SIGGRAPH 2015.**
     https://users.cs.utah.edu/~ladislav/wang15linear/wang15linear.html
     Deformation subspaces unifying skinning and generalised barycentric
     coordinates from sparse linear solves on a Laplacian energy. *Take:* a
-    source of reference weights for a prior or a start (L7).
+    source of reference weights for a prior or a start.
 60. **N. Vesdapunt, M. Rundle, H. Wu, B. Wang. *JNR: Joint-based Neural Rig
     Representation for Compact 3D Face Modeling.* ECCV 2020.**
     https://arxiv.org/abs/2007.06755
     A face model built on a hand-designed joint rig with a learned
     skinning-weight generator, far smaller than blendshape models of similar
-    capacity. *Take:* an authored joint rig as the prior; context for L1.
+    capacity. *Take:* an authored joint rig as the prior.
 61. **S. Cha, S. Yoon, K. Seo, J. Noh. *Neural Face Skinning for
     Mesh-agnostic Facial Expression Cloning.* Computer Graphics Forum,
     2025.** https://arxiv.org/abs/2505.22416
@@ -1633,7 +1633,7 @@ it. Numbering continues from §10.
     *Statistical Inference Under Order Restrictions.* Wiley, 1972.**
     The standard reference for isotonic regression and the pool adjacent
     violators algorithm. *Take:* the exact projection for monotone weights
-    (L6).
+   .
 63. **M. J. Best, N. Chakravarti. *Active set algorithms for isotonic
     regression; a unifying framework.* Mathematical Programming 47, 1990.**
     https://doi.org/10.1007/BF01580873
@@ -1643,30 +1643,30 @@ it. Numbering continues from §10.
     https://doi.org/10.1137/S0036144599352836
     Tessellations whose generators are the centroids of their own cells, and
     the algorithms that reach them. *Take:* what a joint-drift loop converges
-    to, and the name of the report in L8.
+    to.
 65. **I. Daubechies, R. DeVore, M. Fornasier, C. S. Güntürk. *Iteratively
     Reweighted Least Squares Minimization for Sparse Recovery.*
     Communications on Pure and Applied Mathematics 63(1), 2010.**
     https://doi.org/10.1002/cpa.20303
     Non-quadratic norms minimised through a sequence of weighted
     least-squares problems, with convergence results. *Take:* re-weighting as
-    the route to other error norms (Q3).
+    the route to other error norms.
 66. **R. T. Rockafellar, S. Uryasev. *Optimization of Conditional
     Value-at-Risk.* Journal of Risk 2(3), 2000.**
     https://www.risk.net/journal-risk/2161159/optimization-conditional-value-risk
     Minimising the mean of the worst fraction of outcomes, by a formulation
     that is easy to optimise and applies to percentiles outside finance.
-    *Take:* a tail objective for the worst error (Q3).
+    *Take:* a tail objective for the worst error.
 67. **P. G. Kry, D. L. James, D. K. Pai. *EigenSkin: Real Time Large
     Deformation Character Skinning in Hardware.* SCA 2002.**
     https://www.cs.mcgill.ca/~kry/pubs/eigenskin/index.html
     Skinning plus corrections in data-dependent eigenbases evaluated in the
-    vertex program. *Take:* the low-rank correction that F8 shows does not
-    suit our residual.
+    vertex program. *Take:* a low-rank correction, which measurement shows
+    does not suit our residual.
 68. **S. W. Bailey, D. Otte, P. DiLorenzo, J. F. O'Brien. *Fast and Deep
     Deformation Approximations.* ACM TOG 37(4), SIGGRAPH 2018.**
     Splits a rig's deformation into a linear part and a learned non-linear
-    remainder. *Take:* the hybrid pattern of Q9.
+    remainder. *Take:* the hybrid pattern of §13.9.
 69. **K. Crane, C. Weischedel, M. Wardetzky. *Geodesics in Heat: A New
     Approach to Computing Distance Based on Heat Flow.* ACM TOG 32(5),
     2013.** https://doi.org/10.1145/2516971.2516977
@@ -1691,13 +1691,13 @@ it. Numbering continues from §10.
     https://dev.epicgames.com/documentation/unreal-engine/skeletal-mesh-rendering-paths-in-unreal-engine
     Not a paper. The skin cache skins positions and normals or tangents in a
     compute shader. *Take:* what a production engine does with normals, and
-    where recomputing them is offered (Q4).
+    where recomputing them is offered.
 
 74. **Y. C. Eldar, P. Kuppinger, H. Bölcskei. *Block-Sparse Signals:
     Uncertainty Relations and Efficient Recovery.* IEEE Transactions on
     Signal Processing 58(6), 3042-3054, 2010.** Block coherence, block OMP and
     the mixed $\ell_2/\ell_1$ programme for signals whose non-zeros come in
-    blocks. *Take:* a budget counted per joint and shape (§13.13, Q11).
+    blocks. *Take:* a budget counted per joint and shape (§13.13).
 75. **F. Bach, R. Jenatton, J. Mairal, G. Obozinski. *Optimization with
     Sparsity-Inducing Penalties.* Foundations and Trends in Machine Learning
     4(1), 1-106, 2012.** Proximal, block-coordinate, reweighted, working-set
@@ -1711,15 +1711,15 @@ it. Numbering continues from §10.
     Descent and Local Combinatorial Optimization Algorithms.* Operations
     Research 68(5), 1517-1537, 2020.** $L_0$ least squares by coordinate
     descent plus local swaps; the swaps give better supports. *Take:* swaps
-    as a finishing step for the delta budget (Q5, Q13).
+    as a finishing step for the delta budget.
 78. **D. Bertsimas, M. S. Copenhaver, R. Mazumder. *The Trimmed Lasso:
     Sparsity and Robustness.* arXiv:1708.04527, 2017.** A penalty on all but
     the largest coefficients, exact for a sparsity level. *Take:* a budget
-    that gradient steps can follow and that can be ramped (Q13).
+    that gradient steps can follow and that can be ramped.
 79. **C.-H. Zhang. *Nearly Unbiased Variable Selection under Minimax Concave
     Penalty.* Annals of Statistics 38(2), 894-942, 2010.** The MCP penalty
     and its solution path. *Take:* a nonconvex penalty that does not shrink
-    large deltas (Q13).
+    large deltas.
 80. **E. J. Candès, M. B. Wakin, S. P. Boyd. *Enhancing Sparsity by
     Reweighted $\ell_1$ Minimization.* Journal of Fourier Analysis and
     Applications 14, 877-905, 2008.** A sequence of weighted $\ell_1$
@@ -1728,7 +1728,7 @@ it. Numbering continues from §10.
     Overcomplete Sparse Decomposition Based on Smoothed $\ell_0$ Norm.* IEEE
     Transactions on Signal Processing 57(1), 289-301, 2009.** SL0: a smooth
     surrogate of the count of non-zeros, sharpened step by step. *Take:* a
-    ramp on the shape of the sparsity penalty (Q13).
+    ramp on the shape of the sparsity penalty.
 82. **A. Blake, A. Zisserman. *Visual Reconstruction.* MIT Press, 1987.**
     Graduated non-convexity: solve a convex relaxation, then deform it
     towards the true nonconvex objective. *Take:* the principle behind every
@@ -1737,7 +1737,7 @@ it. Numbering continues from §10.
     Approximations, Numerics, Manifold Optimization and Random Restarts.*
     ICCV 2015, 4130-4138.** A unified view of variable-projection methods for
     factorisation, with high success rates from random starts. *Take:*
-    variable projection for the weights (Q12).
+    variable projection for the weights.
 84. **J. H. Hong, C. Zach, A. Fitzgibbon. *Revisiting the Variable
     Projection Method for Separable Nonlinear Least Squares Problems.* CVPR
     2017.** Why variable projection has a wider basin than joint
@@ -1752,7 +1752,7 @@ it. Numbering continues from §10.
     Method for Choosing a Good Ridge Parameter.* Technometrics 21(2),
     215-223, 1979.** The regularisation parameter that best predicts
     left-out data, without refitting per left-out point. *Take:* calibrating
-    alpha per head (§13.16, Q14).
+    alpha per head (§13.16).
 87. **P. C. Hansen. *Analysis of Discrete Ill-Posed Problems by Means of the
     L-Curve.* SIAM Review 34(4), 561-580, 1992.** The corner of the curve of
     residual against solution size as the parameter choice. *Take:* as
@@ -1775,7 +1775,7 @@ it. Numbering continues from §10.
     Formal Methods for Determining the Centre of Rotation of Ball Joints.*
     Journal of Biomechanics 39(15), 2798-2809, 2006.** Compares joint-centre
     estimators from marker motion and introduces SCoRE. *Take:* a target
-    for rotating joints in the relocation pass (L9).
+    for rotating joints in the relocation pass.
 92. **S. S. H. U. Gamage, J. Lasenby. *New Least Squares Solutions for
     Estimating the Average Centre of Rotation and the Axis of Rotation.*
     Journal of Biomechanics 35(1), 87-93, 2002.** Closed-form centre and
@@ -1842,7 +1842,6 @@ it. Numbering continues from §10.
   on entry 73 for the skin cache itself; check it against the engine version
   in use.
 - §12 reports results qualitatively or as relative figures.
-- The findings cited in §13 as F1 to F14 come from exact solves and
-  measurements on finished results of the public sample heads. They are
-  described in [roadmap.md](roadmap.md) §3 with their limits: one or two
-  heads, one seed, weights or deltas held fixed where stated.
+- The measurements cited in §13 come from exact solves and measurements
+  on finished results of the public sample heads, with these limits: one or
+  two heads, one seed, weights or deltas held fixed where stated.

@@ -6,6 +6,7 @@ from a mesh placed anywhere in a scene, and the per-frame joint world
 matrices that a Maya skin cluster needs to reproduce the compressed skinning.
 """
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +18,8 @@ from metacompskin.maya_rig_builder import (
     frame_joint_matrices,
     joint_bind_matrices,
     joint_key_matrices,
+    joint_node_names,
+    resolve_joint_names,
     rest_to_scene_matrix,
     shape_frames,
     validate_shape_names,
@@ -52,7 +55,7 @@ def _make_compressed_skin(seed: int = 0) -> CompressedSkin:
     )
 
 
-def _write_npz(path: Path, skin: CompressedSkin) -> Path:
+def _write_npz(path: Path, skin: CompressedSkin, **extra) -> Path:
     np.savez(
         path,
         rest=skin.rest,
@@ -60,6 +63,7 @@ def _write_npz(path: Path, skin: CompressedSkin) -> Path:
         weights=skin.weights,
         restXform=skin.rest_xform,
         shapeXform=skin.shape_xform,
+        **extra,
     )
     return path
 
@@ -81,6 +85,23 @@ class TestCompressedSkin:
 
         with pytest.raises(ValueError, match="shapeXform"):
             CompressedSkin.from_npz(path)
+
+    def test_from_npz_reads_the_joint_names_the_archive_carries(self, tmp_path):
+        names = np.array(["L_brow", "R_brow", "compskin_root_influence"])
+        path = _write_npz(
+            tmp_path / "skin.npz", _make_compressed_skin(), jointNames=names
+        )
+
+        skin = CompressedSkin.from_npz(path)
+
+        assert skin.joint_names == ("L_brow", "R_brow", "compskin_root_influence")
+
+    def test_an_archive_without_joint_names_has_none(self, tmp_path):
+        path = _write_npz(tmp_path / "skin.npz", _make_compressed_skin())
+
+        skin = CompressedSkin.from_npz(path)
+
+        assert skin.joint_names == ()
 
     def test_delta_transforms_slices_shape_xform_into_blocks(self):
         skin = _make_compressed_skin()
@@ -188,6 +209,78 @@ class TestValidateShapeNames:
     def test_rejects_a_name_count_that_differs_from_the_archive(self):
         with pytest.raises(ValueError, match="2 shape names"):
             validate_shape_names(["jawOpen", "smile"], 3)
+
+
+class TestJointNodeNames:
+    def test_numbers_the_joints_after_the_prefix_when_no_names_are_given(self):
+        joints, drivers = joint_node_names(None, 2, "rig")
+
+        assert joints == ["rig_joint_000", "rig_joint_001"]
+        assert drivers == ["rig_joint_000_driver", "rig_joint_001_driver"]
+
+    def test_gives_each_joint_its_name_and_its_driver_that_name_plus_driver(self):
+        joints, drivers = joint_node_names(["L_brow", "R_brow"], 2, "rig")
+
+        assert joints == ["L_brow", "R_brow"]
+        assert drivers == ["L_brow_driver", "R_brow_driver"]
+
+    def test_rejects_a_name_count_that_differs_from_the_bones(self):
+        with pytest.raises(ValueError, match="2 joint names"):
+            joint_node_names(["L_brow", "R_brow"], 3, "rig")
+
+    def test_rejects_a_repeated_name(self):
+        with pytest.raises(ValueError, match="L_brow"):
+            joint_node_names(["L_brow", "L_brow"], 2, "rig")
+
+    @pytest.mark.parametrize(
+        "bad", ["face:L_brow", "L brow", "1_brow", "", "head|L_brow"]
+    )
+    def test_rejects_a_name_maya_cannot_give_a_node(self, bad):
+        with pytest.raises(ValueError, match="not a valid Maya node name"):
+            joint_node_names(["C_head", bad], 2, "rig")
+
+    def test_rejects_a_name_that_another_joints_driver_takes(self):
+        with pytest.raises(ValueError, match="L_brow_driver"):
+            joint_node_names(["L_brow", "L_brow_driver"], 2, "rig")
+
+    @pytest.mark.parametrize("own", ["rig_root", "rig_skinned", "rig_skinCluster"])
+    def test_rejects_a_name_the_builder_gives_one_of_its_own_nodes(self, own):
+        with pytest.raises(ValueError, match=own):
+            joint_node_names(["C_head", own], 2, "rig")
+
+
+class TestResolveJointNames:
+    _STORED = ("L_brow", "R_brow", "compskin_root_influence")
+
+    def test_stored_gives_the_names_the_archive_carries(self):
+        skin = replace(_make_compressed_skin(), joint_names=self._STORED)
+
+        names = resolve_joint_names("stored", skin)
+
+        assert names == list(self._STORED)
+
+    def test_stored_numbers_the_joints_of_an_archive_without_names(self):
+        names = resolve_joint_names("stored", _make_compressed_skin())
+
+        assert names is None
+
+    def test_numbered_numbers_the_joints_even_with_stored_names(self):
+        skin = replace(_make_compressed_skin(), joint_names=self._STORED)
+
+        names = resolve_joint_names("numbered", skin)
+
+        assert names is None
+
+    def test_a_list_of_names_is_used_as_given(self):
+        skin = replace(_make_compressed_skin(), joint_names=self._STORED)
+
+        names = resolve_joint_names(("C_head", "L_eye", "R_eye"), skin)
+
+        assert names == ["C_head", "L_eye", "R_eye"]
+
+    def test_rejects_any_other_word(self):
+        with pytest.raises(ValueError, match="'stored', 'numbered'"):
+            resolve_joint_names("original", _make_compressed_skin())
 
 
 class TestJointPlacement:
@@ -310,3 +403,9 @@ class TestBuildSkinnedRigArguments:
     def test_rejects_an_unknown_interpolation_before_touching_maya(self, tmp_path):
         with pytest.raises(ValueError, match="interpolation.*spline"):
             build_skinned_rig(tmp_path / "compressed.npz", interpolation="bezier")
+
+    def test_keying_the_joints_themselves_needs_shear_off_before_touching_maya(
+        self, tmp_path
+    ):
+        with pytest.raises(ValueError, match="shear=False"):
+            build_skinned_rig(tmp_path / "compressed.npz", driver_transforms=False)

@@ -7,8 +7,9 @@ Run by tests/test_maya_pipeline_in_maya.py::
 
 ``scene_input.npz`` holds ``rest_verts`` (N, 3), ``faces`` (F, 4), ``deltas``
 (S, N, 3) and ``shape_names`` (S,). The rest mesh gets a blendShape node with
-one target per shape, then ``compress_and_build_rig`` runs on it. Mesh
-resolution rules are probed separately in fresh scenes.
+one target per shape, then ``compress_and_build_rig`` runs on it, once without
+joints and once with joints named after a rig's. Mesh resolution rules are
+probed separately in fresh scenes.
 """
 
 import json
@@ -40,17 +41,67 @@ from metacompskin.maya_pipeline import (  # noqa: E402
 )
 
 ACTIVE_WEIGHT = 0.4  # shape 0 is left partially on to check it is restored
+# Joints on grid vertices 0, 6, 18 and 24, given as a user might name them:
+# by DAG path, or in the rig's namespace.
+RIG_JOINTS = {
+    "|face_GRP|C_jaw": (0.0, 0.0, 0.0),
+    "|face_GRP|C_chin": (1.0, 1.0, 0.0),
+    "rig:L_lip": (3.0, 3.0, 0.0),
+    "rig:R_lip": (4.0, 4.0, 0.0),
+}
 
 
-def run_pipeline(scene, python: str, output_dir: Path) -> dict:
+def source_with_blendshape(scene) -> tuple[str, str]:
+    """A fresh scene with the rest mesh driven by one blendShape target per shape."""
     source = new_scene_with_source(scene)
     targets = [
         create_mesh(scene["rest_verts"] + delta, scene["faces"], str(name))
         for delta, name in zip(scene["deltas"], scene["shape_names"], strict=True)
     ]
     blendshape = cmds.blendShape(*targets, source, name="head_BS")[0]
-    cmds.setAttr(f"{blendshape}.weight[0]", ACTIVE_WEIGHT)
     cmds.select(source)
+    return source, blendshape
+
+
+def create_rig_joints() -> list[str]:
+    """Creates RIG_JOINTS in the scene and returns their names, as listed there."""
+    cmds.group(empty=True, name="face_GRP")
+    cmds.namespace(add="rig")
+    for path, position in RIG_JOINTS.items():
+        parent, _, name = path.rpartition("|")
+        placement = {"parent": parent} if parent else {}
+        joint = cmds.createNode("joint", name=name, **placement)
+        cmds.xform(joint, translation=position, worldSpace=True)
+    return list(RIG_JOINTS)
+
+
+def run_pipeline_with_joints(scene, python: str, output_dir: Path) -> dict:
+    """Compresses on a rig's joints, in the scene that holds them."""
+    source, _ = source_with_blendshape(scene)
+    cmds.xform(source, translation=(0, 0, 0), rotation=(0, 0, 0))
+    joints = create_rig_joints()
+    cmds.select(source)
+
+    result = compress_and_build_rig(
+        python_executable=python,
+        output_dir=output_dir,
+        joints=joints,
+        iterations=300,
+        max_influences=3,
+        total_nnz_B_rt=60,
+    )
+    with np.load(result.model_path) as model, np.load(result.compressed_path) as out:
+        return {
+            "exported_joint_names": model["joint_names"].tolist(),
+            "archive_joint_names": out["jointNames"].tolist(),
+            "rig_joints": result.rig.joints,
+        }
+
+
+def run_pipeline(scene, python: str, output_dir: Path) -> dict:
+    source, blendshape = source_with_blendshape(scene)
+    targets = list(scene["shape_names"])
+    cmds.setAttr(f"{blendshape}.weight[0]", ACTIVE_WEIGHT)
 
     result = compress_and_build_rig(
         python_executable=python,
@@ -123,6 +174,9 @@ def main(scene_input: Path, python: str, output_dir: Path, report: Path) -> None
         json.dumps(
             {
                 "pipeline": run_pipeline(scene, python, output_dir),
+                "with_joints": run_pipeline_with_joints(
+                    scene, python, output_dir / "with_joints"
+                ),
                 "resolution": probe_resolution(scene),
                 "detected_interpreter": detect_interpreter(),
             }

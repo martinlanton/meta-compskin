@@ -83,8 +83,10 @@ Input .npz (blendshapes)
 | `joint_parents` | `None` | Optional (CLI `--joint-hierarchy`). With joint matrices: parent index per joint (-1 none). Each joint's own delta is summed down the hierarchy; output adds `jointParents` and `localShapeXform`. `deltas_about_joints=True` solves own deltas about each joint instead of the mesh centre. |
 | `transform_channels` | 6 | Channels per joint and shape: 6 rotation + translation; 9 adds per-axis scale; 12 adds the symmetric shears (spans every affine change). Budget L scales with it (1.5 L, 2 L). Not with `joint_parents` above 6 |
 | `rotation_penalty` | 0 | Penalty on mean(B_rt[:3]²), scaled by mean(A²): keeps the joints' linearised rotations small |
+| `weight_smoothing` | 0 | Penalty on Σ_j mean_v (L w_j)², the solver's Laplacian on each joint's weights, scaled by mean(A²): no vertex lags its neighbours when a joint moves alone. `skin_measures.weight_roughness` measures it |
 | `translation_unit` | `"model"` | `"head"`: translation channels in the head's RMS radius, so they are comparable to rotations in any unit |
 | `root_joint` | `"new"` with matrices, `None` else | Root influence: `None`/auto, `"new"` (synthetic), `"none"` (off), or a joint index. Static/unexplainable vertices land on root. |
+| `joint_names` | `None` | With joint matrices: one name per joint (the exporter writes `joint_names`; the CLI passes them). Output adds `jointNames`, synthetic root `SYNTHETIC_ROOT_NAME`; the rig builder's `joint_names="stored"` default names its joints after them. No effect on the solve. |
 
 ## Testing
 
