@@ -16,6 +16,7 @@ from metacompskin.maya_rig_builder import (
     build_skinned_rig,
     frame_joint_matrices,
     joint_bind_matrices,
+    joint_key_matrices,
     rest_to_scene_matrix,
     shape_frames,
     validate_shape_names,
@@ -251,6 +252,54 @@ class TestShapeFrames:
     def test_rejects_a_frame_step_below_one(self):
         with pytest.raises(ValueError, match="frame_step"):
             shape_frames(3, frame_step=0)
+
+
+class TestJointKeyMatrices:
+    """Every frame between two keyed poses gets the joints' exact blend of the two."""
+
+    @staticmethod
+    def _poses() -> np.ndarray:
+        rng = np.random.default_rng(3)
+        return rng.normal(
+            size=(_N_SHAPES + 1, _N_BONES, 4, 4)
+        )  # neutral, then each shape
+
+    def test_keyed_poses_keep_their_own_matrices(self):
+        poses = self._poses()
+        keys = dict(joint_key_matrices(poses, frame_step=2, interpolation="spline"))
+        assert np.allclose(keys[0], poses[0]) and np.allclose(keys[2], poses[1])
+        assert np.allclose(keys[4], poses[2])
+
+    def test_a_spline_in_between_frame_is_the_halfway_blend(self):
+        poses = self._poses()
+        keys = dict(
+            joint_key_matrices(
+                poses, frame_step=2, interpolation="spline", return_to_neutral=True
+            )
+        )
+        assert np.allclose(keys[1], 0.5 * (poses[0] + poses[1]))
+        assert np.allclose(keys[3], 0.5 * (poses[1] + poses[0]))
+
+    def test_a_spline_blend_eases_in_and_out(self):
+        poses = self._poses()
+        keys = dict(joint_key_matrices(poses, frame_step=4, interpolation="spline"))
+        eased = 0.25 * 0.25 * (3.0 - 2.0 * 0.25)  # flat tangents at both keys
+        assert np.allclose(keys[1], (1.0 - eased) * poses[0] + eased * poses[1])
+
+    def test_a_linear_blend_moves_at_a_constant_rate(self):
+        poses = self._poses()
+        keys = dict(joint_key_matrices(poses, frame_step=4, interpolation="linear"))
+        for time, share in ((1, 0.25), (2, 0.5), (3, 0.75)):
+            assert np.allclose(keys[time], (1.0 - share) * poses[0] + share * poses[1])
+
+    def test_a_stepped_rig_keys_only_its_poses(self):
+        times = [
+            time
+            for time, _ in joint_key_matrices(
+                self._poses(), frame_step=2, interpolation="step"
+            )
+        ]
+        assert times == [0, 2, 4]
 
 
 class TestBuildSkinnedRigArguments:

@@ -370,6 +370,63 @@ def shape_frames(
     ]
 
 
+def joint_key_matrices(
+    frames: npt.NDArray[np.floating],
+    frame_step: int = 1,
+    interpolation: str = "step",
+    return_to_neutral: bool = False,
+) -> list[tuple[int, npt.NDArray[np.float64]]]:
+    """Gives the joint matrices to key on every frame of a built rig's animation.
+
+    The keyed poses (see :func:`shape_frames`) keep their own matrices. Every
+    frame between two of them gets the blend of the two that the shapes'
+    weights reach there, so the skin shows a true mix of the shapes on every
+    frame. Keying only the poses would leave Maya to blend each driver's
+    translate, rotate, scale and shear channels on their own, which with scales
+    and shears gives poses no blend of the shapes gives. ``"linear"`` blends at
+    a constant rate; the other tangent types ease in and out, as a shape
+    weight keyed with flat tangents does; ``"step"`` holds each pose.
+
+    Args:
+        frames: Joint world matrices of the neutral pose and of each shape,
+            shape (S + 1, P, 4, 4), as from :func:`frame_joint_matrices`.
+        frame_step: Step from one keyed pose to the next, at least 1.
+        interpolation: Tangent type of the keys (see :func:`build_skinned_rig`).
+        return_to_neutral: Key the neutral pose between shapes and at the end.
+
+    Returns:
+        (frame, joint matrices of shape (P, 4, 4)) for every keyed frame, in
+        frame order.
+
+    Raises:
+        ValueError: If ``frame_step`` or ``interpolation`` is invalid.
+
+    References:
+        Paper Section 3, Equation 7: the joint matrices are linear in the shape
+        weights, so blending two poses' matrices blends the shapes exactly.
+    """
+    validate_key_layout(frame_step, interpolation)
+    poses = np.asarray(frames, dtype=np.float64)
+    keys = _key_sequence(poses.shape[0] - 1, frame_step, return_to_neutral)
+    keyed = [(keys[0][0], poses[keys[0][1]])]
+    for (start, before), (end, after) in zip(keys, keys[1:], strict=False):
+        if interpolation != "step":
+            for time in range(start + 1, end):
+                share = _blend_share((time - start) / (end - start), interpolation)
+                keyed.append(
+                    (time, (1.0 - share) * poses[before] + share * poses[after])
+                )
+        keyed.append((end, poses[after]))
+    return keyed
+
+
+def _blend_share(fraction: float, interpolation: str) -> float:
+    """How far a weight keyed 0 then 1 has moved, a fraction of the way between its keys."""
+    if interpolation == "linear":
+        return fraction
+    return fraction * fraction * (3.0 - 2.0 * fraction)  # flat tangents at both keys
+
+
 def _key_sequence(
     n_shapes: int, frame_step: int, return_to_neutral: bool
 ) -> list[tuple[int, int]]:
@@ -471,7 +528,9 @@ def build_skinned_rig(  # noqa: PLR0913
     the neutral pose again after every shape, and ``interpolation`` sets the
     tangents and so what the frames between two keyed poses show: ``"step"``
     holds each pose, ``"linear"``, ``"spline"`` and Maya's other tangent types
-    blend from one pose to the next, showing the joints' motion. For example
+    blend from one pose to the next, showing the joints' motion. Those frames
+    are keyed too, with the exact blend of the two poses
+    (:func:`joint_key_matrices`), so every frame shows a true mix of shapes. For example
     ``frame_step=2, interpolation="spline", return_to_neutral=True`` gives
     neutral on frame 0, shape 1 on frame 2, neutral on 4, shape 2 on 6, and so
     on, with spline blends on the odd frames (see :func:`shape_frames`). The
@@ -534,7 +593,8 @@ def build_skinned_rig(  # noqa: PLR0913
     skin_cluster = _bind(api, target, joints, skin, name)
 
     frames = frame_joint_matrices(skin.delta_transforms(), bind, rest_to_scene)
-    _key_driver_frames(api, drivers, frames, keys, _tangent_types(interpolation))
+    keyed = joint_key_matrices(frames, frame_step, interpolation, return_to_neutral)
+    _key_driver_frames(api, drivers, keyed, _tangent_types(interpolation))
     _add_current_shape_attribute(api, root, names, keys)
     end = keys[-1][0]
     cmds.playbackOptions(
@@ -848,8 +908,7 @@ def _set_skin_weights(
 def _key_driver_frames(
     api: _MayaApi,
     drivers: list[str],
-    frames: npt.NDArray[np.floating],
-    keys: list[tuple[int, int]],
+    keyed: list[tuple[int, npt.NDArray[np.float64]]],
     tangents: tuple[str, str],
 ) -> None:
     """Keys every driver's transform channels on every keyed frame.
@@ -857,17 +916,16 @@ def _key_driver_frames(
     Args:
         api: The Maya modules.
         drivers: Driver transform names, in bone order.
-        frames: Joint world matrices of the neutral pose then of each shape,
-            shape (S + 1, P, 4, 4).
-        keys: (frame, index into ``frames``) of every keyed pose.
+        keyed: (frame, joint world matrices of shape (P, 4, 4)) of every
+            keyed frame, as from :func:`joint_key_matrices`.
         tangents: In and out tangent types of every key.
     """
     cmds = api.cmds
     channels = ["translate", "rotate", "scale", "shear"]
     transforms = [_transform_fn(api, driver) for driver in drivers]
-    for time, pose in keys:
+    for time, matrices in keyed:
         for driver, fn_transform, matrix in zip(
-            drivers, transforms, frames[pose], strict=True
+            drivers, transforms, matrices, strict=True
         ):
             _set_local_matrix(api, fn_transform, matrix)
             cmds.setKeyframe(
