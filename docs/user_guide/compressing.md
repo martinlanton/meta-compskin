@@ -47,6 +47,7 @@ Constructor arguments:
 | `number_of_bones` | 100 | $P$. Only needed without `rest_joint_matrices`; if both are given they must agree. |
 | `max_influences` | 8 | $K$, non-zero weights per vertex. Must be less than $P$. |
 | `candidate_joints_per_vertex` | `min(K+2, P-1)` with joint matrices | $M$, the nearest joints (along the mesh surface) a vertex may take its weights from, so each joint drives the region around it. `0` turns the filter off. Needs `rest_joint_matrices`; $K \le M < P$. Also the ceiling of an annealed budget. See [Custom joints](#custom-joints). |
+| `root_joint` | `"new"` with joint matrices, no root without | The root influence: one joint whose transforms stay at zero in every shape and whose weight is never pruned. It holds skin still: skin no shape moves, skin no other joint explains, and part of the weight of skin that moves only a little. `"new"` appends a synthetic root with an identity rest transform ($P$ becomes $P + 1$); an index in $[0, P)$ makes one of the supplied joints the root; `"none"` turns it off; `None` picks the default. Pinning still skin and the distance penalty's guard need it. |
 | `weight_init` | `"distance"` with joint matrices, `"noise"` without | Where the skin weights start. `"distance"` weights each vertex to its $K$ nearest joints by distance and puts vertices no shape moves on the root; `"noise"` starts from tiny random values. See [Starting weights](#starting-weights). |
 | `distance_penalty` | 0 (off) | With joint matrices, pulls each joint's skin toward the joint by penalising the share of a vertex's joint weight that sits on joints farther than its nearest one. Scale-free. See [Keeping joints local](#keeping-joints-local). |
 | `distance_penalty_refit` | `True` | With the penalty, the last phase refits without it, inside the support it left. |
@@ -56,11 +57,13 @@ Constructor arguments:
 | `total_nnz_B_rt` | 6000 | $L$, non-zero delta coefficients across the whole model. `transform_channels` coefficients (six by default) make one $(k, j)$ block. |
 | `transform_channels` | 6 | Channels of each joint's change in each shape: 6 rotation and translation (the paper's), 9 adds a scale along each axis, 12 also the three symmetric shears. Not with `joint_parents` above 6. See [Joint transforms](#joint-transforms). |
 | `rotation_penalty` | 0 (off) | Penalty on the joints' rotations, relative to the data's motion. See [Joint transforms](#joint-transforms). |
+| `weight_smoothing` | 0 (off) | Penalty on uneven weights, so a joint moved on its own moves its patch evenly. Relative to the data's motion. See [Smooth weights](#smooth-weights). |
 | `translation_unit` | `"model"` | Unit of the translation channels: the model's, or `"head"` for the head's RMS radius. See [Joint transforms](#joint-transforms). |
 | `power` | 2 | Exponent $p$ of the error norm. |
 | `init_weight` | 1e-3 | Scale of the random initial deltas. Rarely worth touching. |
 | `joint_parents` | `None` | With `rest_joint_matrices`, the parent index of each joint (-1 for none). The motion is then solved through that hierarchy. Optional; see [Joint hierarchy](#joint-hierarchy). |
 | `deltas_about_joints` | `False` | With `joint_parents`, solve each joint's own delta about the joint itself rather than the mesh centre. See [Joint hierarchy](#joint-hierarchy). |
+| `joint_names` | `None` | With `rest_joint_matrices`, one name per joint, such as the rig's joint names the exporter writes. Stored in the output as `jointNames`, a synthetic root as `compskin_root_influence`, so the rig builder names its joints after them. Does not change the solve. The command line passes the model file's names. |
 | `seed` | 12345 | Torch seed for the random initial deltas and weights. Change it to explore other local minima. |
 | `warm_up_enabled` | `True` | Whether to include an initial unnormalised warm-up phase. Set to `False` to skip the warm-up and run only normalised training stages; useful for research comparing the impact of the warm-up decay process. |
 
@@ -391,7 +394,42 @@ compressor = CompressedSkinningSolver(
 The output keeps its layout whatever the channels: `shapeXform` holds full
 $3 \times 4$ changes, so tools that read it need no change. A Maya joint
 cannot hold shear, so the rig builder places a driver node above each joint
-that carries the full matrix.
+that carries the full matrix. For animation systems that key translate,
+rotate and scale only, the builder can key the nearest such channels instead,
+on the drivers or on the joints themselves without drivers
+(see [Maya rig workflow](maya_rig_workflow.md#35-the-transforms-are-not-rigid)).
+Even six channels are not exactly rotations, since the rotation is
+linearised; the rotation penalty keeps what that loses small.
+
+### Smooth weights
+
+The shapes move joints together, so neighbouring vertices can carry quite
+different weights for a joint and still reproduce every shape: what one
+joint misses, another makes up. An animator who moves that joint on its
+own, as a tweaker, then sees the low vertices stay behind their
+neighbours. `alpha` does not prevent this: it smooths the shapes' motion,
+never the weights.
+
+`weight_smoothing` (`--weight-smoothing`) adds a penalty on how far each
+vertex's weight for each joint lies from its neighbours' mean, squared,
+summed over the joints and averaged over the vertices. It is the same
+Laplacian `alpha` uses, applied to the weights, and it is scaled by the
+data's mean squared motion so the same strength means the same trade in
+any scene unit. A smooth falloff costs nothing; dips and bumps do. Skin
+pinned to the root counts with its fixed weight. The distance penalty
+pulls the other way, so raise one against the other while you look at the
+result. Off by default.
+
+```python
+compressor = CompressedSkinningSolver(
+    model_data=model_data,
+    rest_joint_matrices=joint_matrices,
+    weight_smoothing=1.0,
+)
+```
+
+[Evaluating results](evaluating_results.md#weights-and-keys) shows how to
+measure it.
 
 ### Smoothing the error instead of the result
 

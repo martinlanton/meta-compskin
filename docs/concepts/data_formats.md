@@ -29,6 +29,7 @@ by you (see [Preparing data](../user_guide/preparing_data.md)).
 | `shape_names` | `(S,)` | str | no | Target names, aligned with the first axis of `deltas`. Written by the exporter; not read by the compressor but essential downstream. |
 | `rest_joint_matrices` | `(P, 4, 4)` | float64 | no | World-space rest matrices of real joints, translation in the last column. Written by the exporter when `joints` is given. Pass to `CompressedSkinningSolver(rest_joint_matrices=...)`. |
 | `joint_parents` | `(P,)` | int64 | no | For each joint in `rest_joint_matrices`, the index of its parent, or -1 for none. Written by the exporter when `joints` is given (the nearest exported ancestor in the Maya hierarchy). Pass to `CompressedSkinningSolver(joint_parents=...)`; the command line uses it automatically. |
+| `joint_names` | `(P,)` | str | no | For each joint in `rest_joint_matrices`, its own name, without DAG path or namespace. Written by the exporter when `joints` is given. Pass to `CompressedSkinningSolver(joint_names=...)`; the command line does so automatically, unless `--ignore-joint-matrices`. |
 
 Loading validates that the shapes agree ($N$ consistent across the three
 arrays, faces homogeneous, indices in range) and raises `ValueError` with a
@@ -67,11 +68,11 @@ builders, and by engine importers.
 | `shapeXform` | `(3S, 4P)` | float32 | The matrix $\mathbf{B}$. Block $(k, j)$, rows `3k:3k+3`, columns `4j:4j+4`, is the delta transform $\mathbf{N}_{k,j}$ for shape $k$ and joint $j$. About 90% of blocks are exactly zero (fewer when a joint hierarchy was solved, since a child's block includes its parent's motion). |
 | `jointParents` | `(P,)` | int64 | Only when a joint hierarchy was solved. Parent of each joint, -1 for none; the root influence, if any, has no parent. |
 | `localShapeXform` | `(3S, 4P)` | float32 | Only when a joint hierarchy was solved. Same layout as `shapeXform`, holding each joint's own delta $\mathbf{D}_{k,j}$, the part it adds to its parent's motion. Summing a joint's block with its ancestors' gives its `shapeXform` block exactly (`metacompskin.model_fit.accumulate_joint_transforms`). Sparse in the same way `shapeXform` is without a hierarchy. |
+| `jointNames` | `(P,)` | str | Only when joint names were given (`joint_names`, which the command line takes from the model file). Name of each joint, column $j$ of `weights` being joint $j$; a synthetic root is `compskin_root_influence`. The rig builder names its joints after them by default. |
 
 There is no `shape_names` key in the output. Keep the input file, or write
-the names alongside (the private test scripts write a `shape_names.json`
-next to the output), because downstream consumers need to know which row block
-is which shape.
+the names alongside (for example a `shape_names.json` next to the output),
+because downstream consumers need to know which row block is which shape.
 
 ### Reading blocks
 

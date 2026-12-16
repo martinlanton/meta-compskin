@@ -186,7 +186,9 @@ def compress_and_build_rig(  # noqa: PLR0913, PLR0917
     The mesh must carry a single blendShape node whose weights are free to be
     driven (the exporter's blendShape-node mode). It is left untouched; the
     rig is built on a duplicate, with the blendShape temporarily disabled so
-    the duplicate is taken in the neutral pose.
+    the duplicate is taken in the neutral pose. Its joints are numbered after
+    ``name``: the joints it was compressed on are in the same scene, under the
+    names the compressed archive stores.
 
     Compressor settings left at None take the compressor's own defaults (see
     :class:`CompressedSkinningSolver`).
@@ -285,6 +287,7 @@ def compress_and_build_rig(  # noqa: PLR0913, PLR0917
             frame_step=frame_step,
             interpolation=interpolation,
             return_to_neutral=return_to_neutral,
+            joint_names="numbered",  # the rig's own joints hold their names here
         )
     return PipelineResult(
         source_mesh=source,

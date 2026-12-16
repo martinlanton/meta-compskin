@@ -78,6 +78,9 @@ src/metacompskin/
 ├── maya_exporter.py         MayaBlendshapeExporter        (runs inside Maya, numpy only)
 ├── maya_rig_builder.py      build_skinned_rig             (runs inside Maya, numpy only)
 ├── maya_pipeline.py         compress_and_build_rig        (runs inside Maya; export, compress, build)
+├── skin_measures.py         weight_roughness, shear_free_loss   (numpy only)
+├── shear_free.py            nearest translate, rotate and scale (numpy only)
+├── mesh_graph.py            vertex neighbourhoods         (numpy only)
 ├── cli.py                   python -m metacompskin        (compression from a shell)
 ├── maya_loader.py           OBJ loading through Maya
 ├── constants.py             per-model defaults

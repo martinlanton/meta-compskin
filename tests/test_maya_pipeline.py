@@ -19,6 +19,12 @@ from metacompskin.maya_pipeline import (
     resolve_python_executable,
 )
 
+unix_only = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Unix-style test: Unix interpreter paths (bin/python), which Windows "
+    "writes with backslashes and looks up under Scripts/python.exe",
+)
+
 
 class TestResolvePythonExecutable:
     def test_uses_the_argument_when_given(self, tmp_path, monkeypatch):
@@ -72,6 +78,7 @@ class TestDefaultOutputDir:
 
 
 class TestCompressionCommand:
+    @unix_only
     def test_runs_the_package_cli_with_every_setting(self):
         settings = CompressionSettings(
             iterations=(500, 500, 1000),
@@ -167,6 +174,7 @@ class TestDetectPythonExecutable:
 
         assert probe_torch(fake) is None
 
+    @unix_only
     def test_candidates_list_existing_project_venvs_and_named_environments(
         self, tmp_path, monkeypatch
     ):

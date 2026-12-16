@@ -190,6 +190,17 @@ target pipeline has that restriction, test it early on the shapes with the bigge
 motion, and read the compression error report knowing that this restriction adds to
 it.
 
+Many animation systems key **translate, rotate and scale only**: they compose the
+same matrices Maya does, so shear can come out of a parent's scale, but there is
+no shear channel to key. For those, `build_skinned_rig(..., shear=False)` keys on
+every keyed frame the translate, rotate and per-axis scale closest to the exact
+matrix, and nothing else, so the scene plays what such a system plays. Simply
+dropping the shear from Maya's own split of the matrix is worse: it is not the
+closest matrix without shear. `metacompskin.skin_measures.shear_free_loss` gives,
+per shape, how far the skin moves between the two (see
+[Evaluating results](evaluating_results.md#weights-and-keys)); the compressor's
+rotation penalty keeps it small.
+
 Do not "fix" the transforms by orthonormalising them or converting them to
 quaternions. That silently discards part of the data.
 
@@ -335,7 +346,11 @@ What it does:
   with identity orientation, at the weight-averaged position of the vertices it
   influences, so it sits over the region it drives (section 3.1). Each joint sits
   under a driver transform named `<joint>_driver` that carries the animation, for the
-  reason given in section 3.5.
+  reason given in section 3.5; `driver_transforms=False` keys the joints themselves
+  instead (below). If the compressor was given your rig's joints through the
+  exporter, the joints take your rig's joint names, which the compressed file
+  stores; otherwise they are numbered (`compskin_joint_000`, ...). See
+  `joint_names` below.
 - **Binds** a classic linear skin cluster, maximum influences `K`, weight
   normalisation off, and writes the `weights` array verbatim.
 - **Keys one blendshape per frame**: frame 0 is the neutral pose, frame `k + 1` is
@@ -373,13 +388,16 @@ blends on the odd frames.
 | `frame_step` | 1 | Step from one keyed pose to the next, as in a Python slice: 1 keys every frame, 2 leaves one in-between frame between keys. Must be at least 1. The neutral pose is always on frame 0. |
 | `return_to_neutral` | `False` | Key the neutral pose again after every shape and at the end. |
 | `interpolation` | `"step"` | Tangents of the joint keys: `"step"` holds each pose until the next; `"linear"`, `"spline"`, `"clamped"`, `"plateau"`, `"auto"` or `"flat"` blend between them. |
+| `shear` | `True` | Key the exact matrices, shear included, or (`False`) their closest translate, rotate and scale only (section 3.5). |
+| `joint_names` | `"stored"` | `"stored"`: the names the compressed file stores, which are your rig's joint names when you exported joints (each joint's own name, without path or namespace; a synthetic root is `compskin_root_influence`), and numbered joints when the file stores none. `"numbered"`: numbered joints whatever the file stores, for instance to build in the scene that still holds the rig's own joints. Or a list, one name per joint in the order of the weight columns, a synthetic root (`root_joint="new"`) last. The joints take those names and their drivers `<name>_driver`, so every scene built from the same file has the same joints, whatever `name` is; scripts that review or compare results can find them by name. The names must be plain Maya node names (no namespace or path), each used once, and not already in the scene: the call stops before creating anything otherwise. |
+| `driver_transforms` | `True` | Key a driver transform above each joint. `False` leaves the drivers out: each joint sits directly under the root and carries its own keys, as most game rigs do. A joint cannot hold shear (section 3.5), so this needs `shear=False`; the joints then play the closest translate, rotate and scale of each matrix. `rig.drivers` lists the joints themselves. |
 
 `shape_frames(n_shapes, frame_step, return_to_neutral)` lists the frame of each
-shape for scripts that need it. On the keyed frames the result is the same
-whatever the layout. In between, the joints blend their translate, rotate,
-scale and shear channels, which is close to, but not exactly, the matching mix
-of the two poses; key your original blendShape weights with the same layout to
-compare them.
+shape for scripts that need it. With any interpolation but `"step"`, every
+frame between two poses is keyed too, with the exact blend of the two poses'
+matrices, so each frame shows a true mix of the shapes; with `"step"` those
+frames hold the previous pose. Key your original blendShape weights with the
+same layout to compare them.
 
 The mesh may sit anywhere in the scene; the builder folds its world matrix and the
 centring offset (section 3.6) into the joint animation. Scrub the timeline with the
@@ -387,7 +405,7 @@ original head next to the duplicate: every frame should match the corresponding
 target up to the error the compressor reported. To attach the result to a
 character, parent the root joint where the head joint would go; to play a shot
 instead of one shape per frame, compute `M[j]` per frame with the mixing rule and key
-the drivers, or wire the live network from step 5.
+the drivers (`rig.drivers`), or wire the live network from step 5.
 
 ### 4.2 One call from Maya
 
@@ -421,7 +439,9 @@ What happens:
 3. `build_skinned_rig` builds the rig on a duplicate of the same mesh, with the
    blendShape envelope switched off for the duration so the duplicate is taken in the
    neutral pose. Your original mesh, its blendShape node and its current weights are
-   left as they were.
+   left as they were. The new joints are numbered: your own joints, whose names the
+   compressed file stores, are in the same scene. Build again from that file in
+   another scene to get joints named like yours.
 
 Every argument is optional except, in practice, the interpreter. In the order
 they matter to a rigger:
